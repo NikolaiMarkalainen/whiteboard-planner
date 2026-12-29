@@ -1,0 +1,106 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest available Ubuntu: a build only runs on the same or newer systems.
+          - name: linux-x86_64
+            os: ubuntu-22.04
+            exe: whiteboard-planner
+          - name: windows-x86_64
+            os: windows-latest
+            exe: whiteboard-planner.exe
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that the tag matches the version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version"
+            exit 1
+          fi
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build
+        run: cargo build --release --locked --bins --tests
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Try the finished executable
+        run: |
+          mkdir smoke
+          SAMPLE_BOARD=smoke/sample.board cargo test --release --locked -- --ignored
+          "target/release/${{ matrix.exe }}" export smoke/sample.board smoke/out
+          grep "Whiteboard Planner" smoke/out/board.md
+
+      - name: Package
+        run: |
+          name=whiteboard-planner-${{ matrix.name }}
+          mkdir -p "dist/$name"
+          cp "target/release/${{ matrix.exe }}" README.md "dist/$name/"
+          cd dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a "$name.zip" "$name"
+          else
+            tar -czf "$name.tar.gz" "$name"
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/whiteboard-planner-${{ matrix.name }}.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
+          archive: false
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          find dist -type f
+          mapfile -t files < <(find dist -type f \( -name '*.zip' -o -name '*.tar.gz' \))
+          [ "${#files[@]}" -eq 2 ]
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag --generate-notes

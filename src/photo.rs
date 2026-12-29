@@ -62,7 +62,12 @@ pub fn paths_in_text(text: &str) -> Option<Vec<PathBuf>> {
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .map(|line| match line.strip_prefix("file://") {
-            Some(uri) => PathBuf::from(percent_decode(uri)),
+            Some(uri) => {
+                let path = percent_decode(uri);
+                // Windows file links look like file:///C:/photo.png
+                let path = if cfg!(windows) { path.trim_start_matches('/') } else { &path };
+                PathBuf::from(path)
+            }
             None => PathBuf::from(line),
         })
         .collect();
@@ -110,7 +115,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("kuva ä.png");
         std::fs::write(&path, "").unwrap();
-        let uri = format!("file://{}/kuva%20%C3%A4.png\r\n", dir.path().display());
+        let folder = dir.path().display().to_string().replace('\\', "/");
+        let folder = folder.trim_start_matches('/');
+        let uri = format!("file:///{folder}/kuva%20%C3%A4.png\r\n");
         assert_eq!(paths_in_text(&uri), Some(vec![path]));
         assert_eq!(paths_in_text("look at /tmp/nope.png"), None);
         assert_eq!(paths_in_text(""), None);

@@ -35,3 +35,15 @@ The same works from a terminal, without opening a window:
 ```bash
 cargo run -- export case.board case-export
 ```
+
+## Downloads and releases
+
+Every push to `main` is tested and built for Windows and Linux; the results are under
+**Actions**, on the run's page. To publish a release, set `version` in `Cargo.toml`,
+commit, and push a matching tag:
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+The Linux build needs Ubuntu 22.04 or a similarly recent system.
