@@ -17,6 +17,10 @@ cargo run --release
 | Edit a note or caption | Double-click it; `Esc` to finish |
 | Add images | Drop files, paste with Ctrl+V, or "Add images" |
 | Attach images to a note | Select the note, then drop, paste or "Attach image" |
+| Checklist on a note | Select it and press `C`, or start a line with `[ ]`; Enter adds the next box, click a box to tick it |
+| Status | `S` steps through to do, doing and done, as does clicking the coloured flag; "Status" in the toolbar can also remove it |
+| Due date | "Due date" in the toolbar, with a note selected. Late notes glow red until they are done |
+| Link to a web page or file | "Link" in the toolbar, drop any file on the window with the note selected, or just write the address in the note. Click it to open |
 | Enlarge an image | Click a thumbnail, or double-click a photo |
 | Colour notes | "Note colour" in the toolbar; also sets the colour of new notes |
 | Tie a string | Drag from a card's pin to another card, or to empty board for a new note |

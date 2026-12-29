@@ -1,7 +1,7 @@
 //! Reading images from files, drops and the clipboard.
 
 use std::io::Cursor;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::ColorImage;
 use image::{DynamicImage, ImageDecoder, ImageReader};
@@ -62,8 +62,14 @@ pub fn for_export(data: &[u8]) -> (&'static str, Vec<u8>) {
     }
 }
 
-/// File managers put copied files on the clipboard as text. Returns the image
-/// paths if that is all the text contains.
+/// Whether a file is a picture, going by its name.
+pub fn is_image(path: &Path) -> bool {
+    let ending = path.extension().map(|e| e.to_string_lossy().to_lowercase());
+    path.is_file() && ending.is_some_and(|e| EXTENSIONS.contains(&e.as_str()))
+}
+
+/// File managers put copied files on the clipboard as text. Returns the
+/// paths if they are all the text contains.
 pub fn paths_in_text(text: &str) -> Option<Vec<PathBuf>> {
     let paths: Vec<PathBuf> = text
         .lines()
@@ -83,11 +89,10 @@ pub fn paths_in_text(text: &str) -> Option<Vec<PathBuf>> {
             None => PathBuf::from(line),
         })
         .collect();
-    let is_image = |p: &PathBuf| {
-        let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase());
-        p.is_absolute() && ext.is_some_and(|e| EXTENSIONS.contains(&e.as_str())) && p.is_file()
-    };
-    (!paths.is_empty() && paths.iter().all(is_image)).then_some(paths)
+    // Only a file manager writes `file://`; other text may merely look like a path.
+    let copied = text.trim_start().starts_with("file://");
+    let usable = |p: &PathBuf| p.is_absolute() && p.exists() && (copied || is_image(p));
+    (!paths.is_empty() && paths.iter().all(usable)).then_some(paths)
 }
 
 fn percent_decode(s: &str) -> String {

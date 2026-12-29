@@ -139,7 +139,8 @@ fn strings_connect_and_can_be_deleted() {
     let a = h.note(pos2(300.0, 200.0), "A");
     let b = h.note(pos2(800.0, 500.0), "B");
     h.drag(h.pin(a), pos2(800.0, 520.0));
-    assert_eq!(h.app.board.links, [Link { from: a, to: b }]);
+    assert_eq!(h.app.board.links.len(), 1);
+    assert_eq!(h.app.board.links[0].ends(), (a, b));
     h.settle();
     let middle = h.app.string_on_screen((a, Some(b))).unwrap()[12];
     h.single_click(middle);
@@ -557,6 +558,142 @@ fn new_board_asks_before_discarding() {
     assert!(h.app.confirm.is_none());
 }
 
+#[test]
+fn checklists_are_typed_ticked_and_counted() {
+    let mut h = Harness::new();
+    let at = pos2(400.0, 300.0);
+    let id = h.note(at, "Shopping");
+    h.single_click(at);
+    h.key(Key::C, Modifiers::NONE);
+    h.frame(vec![Event::Text("Cork".into())]);
+    // Enter carries the list on, and a second one ends it.
+    h.key(Key::Enter, Modifiers::NONE);
+    h.frame(vec![Event::Text("Pins".into())]);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.key(Key::Enter, Modifiers::NONE);
+    h.key(Key::Escape, Modifiers::NONE);
+    let text = |h: &Harness| h.app.board.card(id).unwrap().text.clone();
+    assert_eq!(text(&h).trim_end(), "Shopping\n[ ] Cork\n[ ] Pins");
+
+    let find = |h: &Harness, wanted: notes::Spot| {
+        let rect = h
+            .app
+            .view
+            .rect(h.app.board.card(id).unwrap().rect().expand(20.0));
+        let points = (0..200 * 200).map(|i| vec2((i % 200) as f32, (i / 200) as f32) / 200.0);
+        let mut points = points.map(|part| rect.min + part * rect.size());
+        let hidden = HashSet::new();
+        points.find(|p| h.app.spot_at(&h.ctx, *p, &hidden) == Some((id, wanted.clone())))
+    };
+    let tick = find(&h, notes::Spot::Tick(2)).unwrap() + vec2(3.0, 3.0);
+    h.single_click(tick);
+    assert_eq!(text(&h).trim_end(), "Shopping\n[ ] Cork\n[x] Pins");
+    // Ticking quickly twice unticks it rather than opening the editor.
+    h.single_click(tick);
+    h.click(tick);
+    assert!(h.app.editing.is_none());
+    assert!(text(&h).contains("[x] Pins"));
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert!(text(&h).contains("[ ] Pins"));
+
+    // The flag steps through the statuses.
+    assert_eq!(find(&h, notes::Spot::Flag), None);
+    h.key(Key::S, Modifiers::NONE);
+    let status = |h: &Harness| h.app.board.card(id).unwrap().status;
+    assert_eq!(status(&h), Some(planning::Status::Todo));
+    let flag = find(&h, notes::Spot::Flag).unwrap() + vec2(2.0, 2.0);
+    h.single_click(flag);
+    assert_eq!(status(&h), Some(planning::Status::Doing));
+    h.single_click(flag);
+    assert_eq!(status(&h), Some(planning::Status::Done));
+}
+
+#[test]
+fn notes_link_to_files_and_grow_to_fit() {
+    let mut h = Harness::new();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("plan.pdf");
+    std::fs::write(&file, "").unwrap();
+    let id = h.note(pos2(400.0, 300.0), &"many words ".repeat(12));
+    let height = h.app.board.card(id).unwrap().size.y;
+    h.single_click(pos2(400.0, 300.0));
+    // Copied in a file manager, then pasted.
+    let copied = format!("file://{}", file.display());
+    if cfg!(unix) {
+        h.frame(vec![Event::Paste(copied)]);
+    } else {
+        h.app
+            .receive_files(&h.ctx.clone(), std::slice::from_ref(&file), Pos2::ZERO);
+    }
+    let card = h.app.board.card(id).unwrap();
+    assert_eq!(card.targets, [file.display().to_string()]);
+    assert!(card.size.y >= height);
+    assert!(text_rect(card).height() > 0.0);
+    // Without a selected note, the file gets a note of its own.
+    h.key(Key::Escape, Modifiers::NONE);
+    h.app.receive_files(&h.ctx.clone(), &[file], Pos2::ZERO);
+    assert_eq!(h.app.board.cards.len(), 2);
+    assert_eq!(h.app.board.cards[1].targets.len(), 1);
+}
+
+/// Writes a board that shows the planning features: `PLAN_BOARD=/some/file.board`
+#[test]
+#[ignore]
+fn write_plan_board() {
+    let Ok(path) = std::env::var("PLAN_BOARD") else {
+        return;
+    };
+    let mut h = Harness::new();
+    let ctx = h.ctx.clone();
+    let day = |days: i64| planning::today() + chrono::TimeDelta::days(days);
+    let notes = [
+        (
+            pos2(250.0, 230.0),
+            "Launch party\n[x] Book the room\n[x] Send invitations\n[ ] Order a cake shaped like a duck\n[ ] Playlist",
+            Some(planning::Status::Doing),
+            Some(day(3)),
+            0,
+        ),
+        (
+            pos2(520.0, 230.0),
+            "Fix the login bug\nhttps://example.com/issues/42",
+            Some(planning::Status::Todo),
+            Some(day(-3)),
+            6,
+        ),
+        (
+            pos2(790.0, 230.0),
+            "Logo\n\nPicked the round one.",
+            Some(planning::Status::Done),
+            Some(day(-5)),
+            3,
+        ),
+        (pos2(250.0, 500.0), "Send the report", None, Some(day(0)), 2),
+        (pos2(520.0, 520.0), "Reading list", None, None, 7),
+    ];
+    let mut ids = vec![];
+    for (at, text, status, due, color) in notes {
+        let color = NOTE_COLORS[color];
+        let at = h.app.view.to_world(at);
+        let id = h
+            .app
+            .add_card(at, NOTE_SIZE, text.into(), Content::Note { color });
+        let card = h.app.board.card_mut(id).unwrap();
+        (card.status, card.due) = (status, due);
+        h.app.fit_text(&ctx, id);
+        ids.push(id);
+    }
+    let targets = [
+        "https://www.rust-lang.org/learn",
+        "/home/me/Project plan, final version.pdf",
+    ];
+    h.app
+        .add_targets(&ctx, ids[4], targets.map(String::from).to_vec());
+    h.app.board.link(ids[0], ids[1]);
+    h.app.board.link(ids[1], ids[4]);
+    h.app.board.save(Path::new(&path)).unwrap();
+}
+
 /// Writes a sample board: `SAMPLE_BOARD=/some/file.board cargo test -- --ignored`
 #[test]
 #[ignore]
@@ -612,8 +749,7 @@ fn write_sample_board() {
         5.0,
     ));
     h.app.board.grow();
-    h.app
-        .board
-        .save(Path::new(&std::env::var("SAMPLE_BOARD").unwrap()))
-        .unwrap();
+    if let Ok(path) = std::env::var("SAMPLE_BOARD") {
+        h.app.board.save(Path::new(&path)).unwrap();
+    }
 }

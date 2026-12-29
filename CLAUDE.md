@@ -17,6 +17,10 @@ cargo run -- export <file.board> <output folder>
   tables change, and keep older files loading.
 - `src/app.rs`: toolbar, canvas, mouse and keyboard. Undo compares board snapshots, so
   changing `self.board` is enough to get an undo step.
+- `src/app/`: parts of the app that stand on their own. `notes.rs` is what notes carry
+  (tick boxes, status, due date, links).
+- `src/planning.rs`: checklist text, statuses and dates. `src/links.rs`: opening links
+  safely; boards can come from strangers.
 - `src/color_wheel.rs`: the one colour picker. Use it for anything with a colour.
 - `src/duck.rs`: the rubber duck, a smooth 3D model, ray-marched to a texture.
 - `src/surface.rs`: board textures, frame, paper, pins, thread and shadows.

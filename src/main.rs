@@ -5,8 +5,10 @@ mod board;
 mod color_wheel;
 mod duck;
 mod export;
+mod links;
 mod photo;
 mod physics;
+mod planning;
 mod surface;
 
 use eframe::egui;

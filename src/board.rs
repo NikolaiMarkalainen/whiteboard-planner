@@ -5,6 +5,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::duck::Pose;
+use crate::planning::Status;
+use chrono::NaiveDate;
 use eframe::egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 use rusqlite::{Connection, OpenFlags, params};
 
@@ -17,7 +19,9 @@ const APPLICATION_ID: i32 = 0x5742_504C;
 /// 3: adds images attached to notes. 4: adds the lamp,
 /// and lets notes be any colour. 5: adds the duck.
 /// 6: the duck can be anywhere, and turned.
-const FORMAT_VERSION: i32 = 6;
+/// 7: adds status, due dates and links on notes, labels and colours on strings, named
+/// areas and stamps.
+const FORMAT_VERSION: i32 = 7;
 
 /// White border around a photo, and the strip under it for the caption.
 pub const PHOTO_BORDER: f32 = 8.0;
@@ -50,6 +54,43 @@ pub enum Content {
         color: Color32,
         size: f32,
     },
+    /// A named part of the board, which carries what is on it. Its text is the name.
+    Area {
+        color: Color32,
+    },
+    Stamp {
+        symbol: Symbol,
+        color: Color32,
+        /// Clockwise, in radians.
+        turn: f32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Symbol {
+    /// The card's text in a frame, like a rubber stamp.
+    Words,
+    Arrow,
+    Question,
+    Exclamation,
+    Check,
+    Cross,
+    Star,
+    Heart,
+}
+
+impl Symbol {
+    /// Files refer to these by position, so only add to the end.
+    pub const ALL: [Self; 8] = [
+        Self::Words,
+        Self::Arrow,
+        Self::Question,
+        Self::Exclamation,
+        Self::Check,
+        Self::Cross,
+        Self::Star,
+        Self::Heart,
+    ];
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -62,9 +103,31 @@ pub struct Card {
     pub content: Content,
     /// Images clipped to a note, shown as thumbnails.
     pub attachments: Vec<Arc<Vec<u8>>>,
+    pub status: Option<Status>,
+    pub due: Option<NaiveDate>,
+    /// Web addresses and files, opened by clicking them.
+    pub targets: Vec<String>,
 }
 
 impl Card {
+    pub fn new(id: CardId, rect: Rect, text: String, content: Content) -> Self {
+        Self {
+            id,
+            pos: rect.min,
+            size: rect.size(),
+            text,
+            collapsed: false,
+            content,
+            attachments: vec![],
+            status: None,
+            due: None,
+            targets: vec![],
+        }
+    }
+
+    pub fn is_area(&self) -> bool {
+        matches!(self.content, Content::Area { .. })
+    }
     pub fn rect(&self) -> Rect {
         Rect::from_min_size(self.pos, self.size)
     }
@@ -76,10 +139,19 @@ impl Card {
 }
 
 /// A string from a parent card to a child card.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
     pub from: CardId,
     pub to: CardId,
+    pub label: String,
+    /// `None` is the usual red.
+    pub color: Option<Color32>,
+}
+
+impl Link {
+    pub fn ends(&self) -> (CardId, CardId) {
+        (self.from, self.to)
+    }
 }
 
 /// A line drawn with the pen. Never modified once made, so copies share the points.
@@ -285,7 +357,12 @@ impl Board {
         if from == to || connected {
             return false;
         }
-        self.links.push(Link { from, to });
+        self.links.push(Link {
+            from,
+            to,
+            label: String::new(),
+            color: None,
+        });
         true
     }
 
@@ -363,9 +440,15 @@ impl Board {
         hidden
     }
 
-    /// Raises cards to the front, keeping their relative order.
+    pub fn link_mut(&mut self, ends: (CardId, CardId)) -> Option<&mut Link> {
+        self.links.iter_mut().find(|l| l.ends() == ends)
+    }
+
+    /// Raises cards to the front, keeping their relative order. Named areas stay
+    /// behind everything else.
     pub fn raise(&mut self, ids: &HashSet<CardId>) {
-        self.cards.sort_by_key(|c| ids.contains(&c.id));
+        self.cards
+            .sort_by_key(|c| (!c.is_area(), ids.contains(&c.id)));
     }
 
     /// Writes to a temporary file first, so a failed save never damages the old one.
@@ -395,7 +478,13 @@ impl Board {
                 id INTEGER PRIMARY KEY, z INTEGER NOT NULL,
                 x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
                 text TEXT NOT NULL, collapsed INTEGER NOT NULL,
-                color INTEGER NOT NULL, image BLOB, font_size REAL
+                color INTEGER NOT NULL, image BLOB, font_size REAL,
+                status INTEGER, due TEXT, -- like 2026-12-31
+                area INTEGER NOT NULL, stamp INTEGER, turn REAL
+            );
+            CREATE TABLE targets (
+                card INTEGER NOT NULL REFERENCES cards(id), position INTEGER NOT NULL,
+                target TEXT NOT NULL, PRIMARY KEY (card, position)
             );
             CREATE TABLE duck (x REAL NOT NULL, y REAL NOT NULL, perched INTEGER NOT NULL,
                 turn REAL NOT NULL, tip REAL NOT NULL);
@@ -416,17 +505,27 @@ impl Board {
             CREATE TABLE links (
                 parent INTEGER NOT NULL REFERENCES cards(id),
                 child INTEGER NOT NULL REFERENCES cards(id),
+                label TEXT NOT NULL, color INTEGER,
                 PRIMARY KEY (parent, child)
             );",
         )?;
         for (z, c) in self.cards.iter().enumerate() {
             let (color, image, font_size) = match &c.content {
-                Content::Note { color } => (pack(*color), None, None),
+                Content::Note { color }
+                | Content::Area { color }
+                | Content::Stamp { color, .. } => (pack(*color), None, None),
                 Content::Image(data) => (0, Some(data.as_slice()), None),
                 Content::Text { color, size } => (pack(*color), None, Some(*size)),
             };
+            let (stamp, turn) = match c.content {
+                Content::Stamp { symbol, turn, .. } => {
+                    (position(&Symbol::ALL, &symbol), Some(turn))
+                }
+                _ => (None, None),
+            };
             tx.execute(
-                "INSERT INTO cards VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                "INSERT INTO cards VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+ ?12, ?13, ?14, ?15, ?16)",
                 params![
                     c.id,
                     z as i64,
@@ -438,7 +537,12 @@ impl Board {
                     c.collapsed,
                     color,
                     image,
-                    font_size
+                    font_size,
+                    c.status.and_then(|s| position(&Status::ALL, &s)),
+                    c.due.map(|d| d.to_string()),
+                    c.is_area(),
+                    stamp,
+                    turn
                 ],
             )?;
         }
@@ -447,6 +551,12 @@ impl Board {
                 tx.execute(
                     "INSERT INTO attachments VALUES (?1, ?2, ?3)",
                     params![c.id, position as i64, image.as_slice()],
+                )?;
+            }
+            for (position, target) in c.targets.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO targets VALUES (?1, ?2, ?3)",
+                    params![c.id, position as i64, target],
                 )?;
             }
         }
@@ -468,18 +578,18 @@ impl Board {
             )?;
         }
         for l in &self.links {
-            tx.execute("INSERT INTO links VALUES (?1, ?2)", params![l.from, l.to])?;
+            tx.execute(
+                "INSERT INTO links VALUES (?1, ?2, ?3, ?4)",
+                params![l.from, l.to, l.label, l.color.map(pack)],
+            )?;
         }
-        let material = Material::ALL
-            .iter()
-            .position(|m| *m == self.material)
-            .unwrap_or(0);
+
         let (min, size) = (self.area.min, self.area.size());
         tx.execute(
             "INSERT INTO board VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 pack(self.color),
-                material as i64,
+                position(&Material::ALL, &self.material),
                 min.x,
                 min.y,
                 size.x,
@@ -515,22 +625,42 @@ impl Board {
             return Err("this board was made with a newer version of the app".into());
         }
         let font_size = if version >= 2 { "font_size" } else { "NULL" };
+        let planning = match version >= 7 {
+            true => "status, due, area, stamp, turn",
+            false => "NULL, NULL, 0, NULL, NULL",
+        };
         let cards = db
             .prepare(&format!(
-                "SELECT id, x, y, w, h, text, collapsed, color, image, {font_size}
+                "SELECT id, x, y, w, h, text, collapsed, color, image, {font_size}, {planning}
                  FROM cards ORDER BY z"
             ))?
             .query_map([], |r| {
                 let image: Option<Vec<u8>> = r.get(8)?;
                 let font_size: Option<f32> = r.get(9)?;
+                let status: Option<u8> = r.get(10)?;
+                let due: Option<String> = r.get(11)?;
+                let stamp: Option<u8> = r.get(13)?;
                 Ok(Card {
                     attachments: vec![],
+                    targets: vec![],
                     id: r.get(0)?,
                     pos: pos2(r.get(1)?, r.get(2)?),
                     size: vec2(r.get(3)?, r.get(4)?),
                     text: r.get(5)?,
                     collapsed: r.get(6)?,
+                    status: status.and_then(|s| Status::ALL.get(s as usize).copied()),
+                    due: due.and_then(|d| d.parse().ok()),
                     content: match (image, font_size) {
+                        _ if r.get(12)? => Content::Area {
+                            color: unpack(r.get(7)?),
+                        },
+                        _ if stamp.is_some() => Content::Stamp {
+                            symbol: stamp
+                                .and_then(|s| Symbol::ALL.get(s as usize).copied())
+                                .unwrap_or(Symbol::Words),
+                            color: unpack(r.get(7)?),
+                            turn: r.get(14)?,
+                        },
                         (Some(data), _) => Content::Image(Arc::new(data)),
                         (_, Some(size)) => Content::Text {
                             color: unpack(r.get(7)?),
@@ -550,11 +680,16 @@ impl Board {
             })?
             .collect::<Result<_, _>>()?;
         let links = db
-            .prepare("SELECT parent, child FROM links ORDER BY rowid")?
+            .prepare(match version >= 7 {
+                true => "SELECT parent, child, label, color FROM links ORDER BY rowid",
+                false => "SELECT parent, child, '', NULL FROM links ORDER BY rowid",
+            })?
             .query_map([], |r| {
                 Ok(Link {
                     from: r.get(0)?,
                     to: r.get(1)?,
+                    label: r.get(2)?,
+                    color: r.get::<_, Option<u32>>(3)?.map(unpack),
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -563,6 +698,16 @@ impl Board {
             links,
             ..Self::default()
         };
+        if version >= 7 {
+            let mut query =
+                db.prepare("SELECT card, target FROM targets ORDER BY card, position")?;
+            let mut rows = query.query([])?;
+            while let Some(r) = rows.next()? {
+                if let Some(card) = board.card_mut(r.get(0)?) {
+                    card.targets.push(r.get(1)?);
+                }
+            }
+        }
         if version >= 5 {
             let columns = match version {
                 5 => "x, y, 1, 0.0, 0.0",
@@ -637,6 +782,11 @@ impl Board {
     }
 }
 
+/// Choices from a fixed list are stored as their position in it.
+fn position<T: PartialEq>(all: &[T], one: &T) -> Option<i64> {
+    all.iter().position(|a| a == one).map(|i| i as i64)
+}
+
 /// Colours are stored as 0xRRGGBB.
 fn pack(c: Color32) -> u32 {
     u32::from_be_bytes([0, c.r(), c.g(), c.b()])
@@ -652,22 +802,14 @@ mod tests {
     use super::*;
 
     fn note(id: CardId) -> Card {
-        Card {
-            attachments: vec![],
-            id,
-            pos: pos2(id as f32 * 10.5, -3.25),
-            size: vec2(200.0, 120.0),
-            text: format!("Kortti {id} äö"),
-            collapsed: false,
-            content: Content::Note {
-                color: NOTE_COLORS[2],
-            },
-        }
+        let rect = Rect::from_min_size(pos2(id as f32 * 10.5, -3.25), vec2(200.0, 120.0));
+        let color = NOTE_COLORS[2];
+        Card::new(id, rect, format!("Kortti {id} äö"), Content::Note { color })
     }
 
     fn board(links: &[(CardId, CardId)]) -> Board {
         let mut b = Board {
-            cards: (1..=4).map(note).collect(),
+            cards: (1..=6).map(note).collect(),
             ..Board::default()
         };
         for &(from, to) in links {
@@ -683,6 +825,19 @@ mod tests {
         let mut b = board(&[(1, 2), (2, 3)]);
         b.cards[3].content = Content::Image(Arc::new(vec![1, 2, 3]));
         b.cards[0].collapsed = true;
+        b.cards[0].status = Some(Status::Doing);
+        b.cards[0].due = NaiveDate::from_ymd_opt(2027, 1, 31);
+        b.cards[0].targets = vec!["https://example.com/ä".into(), "/tmp/plan.pdf".into()];
+        b.cards[4].content = Content::Area {
+            color: NOTE_COLORS[3],
+        };
+        b.cards[5].content = Content::Stamp {
+            symbol: Symbol::Star,
+            color: NOTE_COLORS[6],
+            turn: -0.25,
+        };
+        b.links[1].label = "leads to".into();
+        b.links[1].color = Some(Color32::from_rgb(4, 5, 6));
         b.duck = Some(Duck {
             pos: pos2(-7.0, 88.5),
             perched: false,
@@ -723,6 +878,15 @@ mod tests {
         let b = board(&[(1, 2)]);
         b.save(&path).unwrap();
         let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "DROP TABLE targets;
+             ALTER TABLE cards DROP COLUMN status; ALTER TABLE cards DROP COLUMN due;
+             ALTER TABLE cards DROP COLUMN area; ALTER TABLE cards DROP COLUMN stamp;
+             ALTER TABLE cards DROP COLUMN turn; ALTER TABLE links DROP COLUMN label;
+             ALTER TABLE links DROP COLUMN color; PRAGMA user_version = 6;",
+        )
+        .unwrap();
+        assert_eq!(Board::load(&path).unwrap(), b);
         db.execute_batch(
             "DROP TABLE duck; CREATE TABLE duck (x REAL NOT NULL, y REAL NOT NULL);
              INSERT INTO duck VALUES (3.0, 4.0); PRAGMA user_version = 5;",

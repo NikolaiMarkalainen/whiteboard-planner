@@ -1,5 +1,7 @@
 //! The window: toolbar, canvas, and everything you can do with the mouse and keyboard.
 
+mod notes;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,6 +23,7 @@ use crate::duck::{self, Pose};
 use crate::export;
 use crate::photo;
 use crate::physics::{Key as RopeKey, Physics, Squeeze};
+use crate::planning;
 use crate::surface::{self, Light, Surface};
 
 const NOTE_SIZE: Vec2 = vec2(180.0, 180.0);
@@ -190,6 +193,7 @@ enum Picked {
     Save(PathBuf),
     Images(Vec<PathBuf>),
     Attachments(CardId, Vec<PathBuf>),
+    Targets(CardId, Vec<PathBuf>),
     Export(PathBuf),
 }
 
@@ -212,7 +216,7 @@ pub struct App {
     selection: HashSet<CardId>,
     /// Selected drawings, as positions in `board.ink`.
     ink_selection: BTreeSet<usize>,
-    selected_link: Option<Link>,
+    selected_link: Option<(CardId, CardId)>,
     /// The card being typed in, and whether it still needs keyboard focus.
     editing: Option<(CardId, bool)>,
     drag: Drag,
@@ -243,6 +247,10 @@ pub struct App {
     viewer: Option<(CardId, Option<usize>)>,
 
     textures: Textures,
+    /// Kept up to date for due dates.
+    today: chrono::NaiveDate,
+    /// The web address being typed in the link menu.
+    link_text: String,
     /// An open file dialog, running off the UI thread.
     dialog: Option<Receiver<Option<Picked>>>,
     confirm: Option<Leave>,
@@ -290,6 +298,8 @@ impl Default for App {
             lamp_color: LIGHT_COLORS[0],
             viewer: None,
             textures: Textures::default(),
+            today: planning::today(),
+            link_text: String::new(),
             dialog: None,
             confirm: None,
             after_save: None,
@@ -434,6 +444,10 @@ impl App {
             Some(Picked::Save(path)) => self.save_to(ctx, path),
             Some(Picked::Images(paths)) => self.add_files(&paths, self.center()),
             Some(Picked::Attachments(id, paths)) => self.attach_files(ctx, id, &paths),
+            Some(Picked::Targets(id, paths)) => {
+                let targets = paths.iter().map(|p| p.display().to_string());
+                self.add_targets(ctx, id, targets.collect());
+            }
             Some(Picked::Export(folder)) => self.export_into(&folder),
             None => self.after_save = None,
         }
@@ -524,15 +538,8 @@ impl App {
         let id = self.next_id;
         self.next_id += 1;
         let pos = center - size / 2.0;
-        self.board.cards.push(Card {
-            id,
-            pos,
-            size,
-            text,
-            collapsed: false,
-            content,
-            attachments: vec![],
-        });
+        let rect = Rect::from_min_size(pos, size);
+        self.board.cards.push(Card::new(id, rect, text, content));
         self.select_only(id);
         self.selected_link = None;
         id
@@ -675,15 +682,29 @@ impl App {
 
     /// Images from outside go onto the selected note, or else onto the board.
     fn receive_files(&mut self, ctx: &egui::Context, paths: &[PathBuf], at: Pos2) {
-        match self.attach_target() {
-            Some(id) => self.attach_files(ctx, id, paths),
-            None => self.add_files(paths, at),
+        let (images, others): (Vec<_>, Vec<_>) =
+            paths.iter().cloned().partition(|p| photo::is_image(p));
+        let target = self.attach_target();
+        match target {
+            Some(id) => self.attach_files(ctx, id, &images),
+            None => self.add_files(&images, at),
+        }
+        if !others.is_empty() {
+            let id = target.unwrap_or_else(|| {
+                let content = Content::Note {
+                    color: self.note_color,
+                };
+                self.add_card(at, NOTE_SIZE, String::new(), content)
+            });
+            let targets = others.iter().map(|p| p.display().to_string());
+            self.add_targets(ctx, id, targets.collect());
+            self.status = "Linked from the note. Click the name to open it.".into();
         }
     }
 
     fn delete_selected(&mut self) {
         if let Some(link) = self.selected_link.take() {
-            self.board.links.retain(|l| *l != link);
+            self.board.links.retain(|l| l.ends() != link);
         }
         // A collapsed card stands for its whole branch.
         let doomed = self.with_collapsed_branches(self.selection.clone());
@@ -735,6 +756,7 @@ impl App {
     pub fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.poll_dialog(&ctx);
+        self.today = planning::today();
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.dirty() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.confirm = Some(Leave::Quit);
@@ -746,6 +768,9 @@ impl App {
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| self.toolbar(ui));
+            ui.separator();
+            // A row of its own, always there, so selecting things never moves the board.
+            ui.horizontal_wrapped(|ui| self.tool_row(ui));
             ui.add_space(4.0);
         });
         egui::Panel::bottom("status").show(ui, |ui| {
@@ -857,6 +882,13 @@ impl App {
             self.fit_requested = true;
         } else if pressed(Modifiers::NONE, Key::N) {
             self.add_note(self.center());
+            self.swallow_typing(ctx);
+        } else if pressed(Modifiers::NONE, Key::S) {
+            self.cycle_status();
+        } else if pressed(Modifiers::NONE, Key::C)
+            && let Some(id) = self.attach_target()
+        {
+            self.make_checklist(ctx, id);
             self.swallow_typing(ctx);
         } else if pressed(Modifiers::NONE, Key::B)
             && let Some(id) = self.single_selection()
@@ -976,22 +1008,6 @@ impl App {
             self.toggle_duck();
         }
         ui.separator();
-        for (tool, name, hint) in [
-            (Tool::Select, "Select", "Move and connect things (V)"),
-            (
-                Tool::Area,
-                "Select area",
-                "Drag a box around notes and drawings, then move them together (M)",
-            ),
-            (Tool::Pen, "Pen", "Draw on the board (P)"),
-            (Tool::Text, "Text", "Write straight on the board (T)"),
-            (Tool::Eraser, "Eraser", "Rub out drawings (E)"),
-        ] {
-            ui.selectable_value(&mut self.tool, tool, name)
-                .on_hover_text(hint);
-        }
-        self.tool_options(ui);
-        ui.separator();
         let can_undo = !self.undo.is_empty() || self.board != self.committed;
         if ui
             .add_enabled(can_undo, Button::new("Undo"))
@@ -1015,9 +1031,31 @@ impl App {
         {
             self.fit_requested = true;
         }
+    }
 
-        if let Some(id) = self.single_selection() {
+    /// The tools, and what can be done with whatever is selected.
+    fn tool_row(&mut self, ui: &mut Ui) {
+        for (tool, name, hint) in [
+            (Tool::Select, "Select", "Move and connect things (V)"),
+            (
+                Tool::Area,
+                "Select area",
+                "Drag a box around notes and drawings, then move them together (M)",
+            ),
+            (Tool::Pen, "Pen", "Draw on the board (P)"),
+            (Tool::Text, "Text", "Write straight on the board (T)"),
+            (Tool::Eraser, "Eraser", "Rub out drawings (E)"),
+        ] {
+            ui.selectable_value(&mut self.tool, tool, name)
+                .on_hover_text(hint);
+        }
+        self.tool_options(ui);
+        let anything = !self.selection.is_empty() || !self.ink_selection.is_empty();
+        if anything || self.selected_link.is_some() {
             ui.separator();
+        }
+        self.note_tools(ui);
+        if let Some(id) = self.single_selection() {
             if ui.button("Add branch").on_hover_text("B").clicked() {
                 self.add_branch(id);
             }
@@ -1031,13 +1069,6 @@ impl App {
                 }
             }
         }
-        if let Some(id) = self.attach_target() {
-            let hint = "Or select the note and drop or paste an image";
-            if ui.button("Attach image").on_hover_text(hint).clicked() {
-                self.pick_attachments(&ctx, id);
-            }
-        }
-        let anything = !self.selection.is_empty() || !self.ink_selection.is_empty();
         if (anything || self.selected_link.is_some())
             && ui.button("Delete").on_hover_text("Del").clicked()
         {
@@ -1747,7 +1778,7 @@ impl App {
         }
     }
 
-    fn string_at(&self, p: Pos2, hidden: &HashSet<CardId>) -> Option<Link> {
+    fn string_at(&self, p: Pos2, hidden: &HashSet<CardId>) -> Option<(CardId, CardId)> {
         let near = |l: &&Link| {
             let visible = !hidden.contains(&l.from) && !hidden.contains(&l.to);
             visible
@@ -1759,7 +1790,7 @@ impl App {
                             .any(|w| distance_to_segment(p, w[0], w[1]) < 6.0)
                     })
         };
-        self.board.links.iter().rev().find(near).copied()
+        self.board.links.iter().rev().find(near).map(Link::ends)
     }
 
     fn string_on_screen(&self, key: RopeKey) -> Option<Vec<Pos2>> {
@@ -1913,6 +1944,16 @@ impl App {
                 self.add_text(self.view.to_world(p));
             }
         } else if response.clicked()
+            && !modifiers.command
+            && let Some(p) = pointer
+            && self
+                .pin_at(p, hidden)
+                .or(self.ink_at(p).map(|_| 0))
+                .is_none()
+            && let Some((id, spot)) = self.spot_at(ui.ctx(), p, hidden)
+        {
+            self.click_spot(ui.ctx(), id, spot);
+        } else if response.clicked()
             && let Some(p) = pointer
             && self.pin_at(p, hidden).is_none()
             && let Some(image) = self.image_at(p, hidden)
@@ -2003,6 +2044,9 @@ impl App {
                 }
                 Drag::None if self.pin_at(p, hidden).is_some() => CursorIcon::Crosshair,
                 Drag::None if on_handle => CursorIcon::ResizeNwSe,
+                Drag::None if self.spot_at(ui.ctx(), p, hidden).is_some() => {
+                    CursorIcon::PointingHand
+                }
                 Drag::None if self.image_at(p, hidden).is_some() => CursorIcon::ZoomIn,
                 Drag::None if self.card_at(p, hidden).is_some() => CursorIcon::Default,
                 Drag::None => self.frame_at(p).map_or(CursorIcon::Default, resize_cursor),
@@ -2154,15 +2198,14 @@ impl App {
         };
         let padding = padding(card);
         let width = card.size.x - 2.0 * padding.x;
-        let font = FontId::proportional(font_size(card));
-        let text = card.text.clone();
-        let height = ctx.fonts_mut(|f| f.layout(text, font, INK, width).size().y);
+        let job = notes::text_job(card, 1.0, width);
+        let height = ctx.fonts_mut(|f| f.layout_job(job).size().y);
         // A little spare room, since wrapping can differ slightly between zoom levels.
-        let height = height + 2.0 * padding.y + 4.0 + thumbs_height(card);
+        let height = height + 2.0 * padding.y + 4.0 + below_text(card);
         match card.content {
             Content::Note { .. } => card.size.y = card.size.y.max(height),
             Content::Text { .. } => card.size.y = height,
-            Content::Image(_) => {}
+            _ => {}
         }
     }
 
@@ -2228,9 +2271,10 @@ impl App {
             let text_area = self.view.rect(text_rect(card));
             match &card.content {
                 Content::Note { color } => {
+                    self.paint_late(painter, card);
                     surface::paint_note(painter, rect, *color, zoom, lifted, light);
                 }
-                Content::Text { .. } => {}
+                Content::Text { .. } | Content::Area { .. } | Content::Stamp { .. } => {}
                 Content::Image(data) => {
                     surface::paint_photo_card(painter, rect, zoom, lifted, light);
                     let area = self.view.rect(photo_rect(card));
@@ -2272,13 +2316,9 @@ impl App {
             }
             // Text too small to read is slow to draw and only adds noise.
             if !editing && font_size(card) * zoom > 3.0 {
-                let font = FontId::proportional(font_size(card) * zoom);
-                let color = text_color(card);
-                let galley = painter.layout(card.text.clone(), font, color, text_area.width());
-                painter
-                    .with_clip_rect(text_area.expand(2.0).intersect(self.canvas))
-                    .galley(text_area.min, galley, color);
+                self.paint_text(painter, card, text_area);
             }
+            self.paint_extras(painter, card);
             if card.collapsed {
                 let count = self.board.descendants(card.id).len();
                 let font = FontId::proportional((14.0 * zoom).max(9.0));
@@ -2314,7 +2354,7 @@ impl App {
 
         for link in &self.board.links {
             if let Some(points) = self.string_on_screen((link.from, Some(link.to))) {
-                let color = if self.selected_link == Some(*link) {
+                let color = if self.selected_link == Some(link.ends()) {
                     SELECTED
                 } else {
                     STRING
@@ -2434,10 +2474,10 @@ impl App {
             Content::Note { .. } => egui::TextEdit::multiline(&mut card.text),
             Content::Text { .. } => egui::TextEdit::multiline(&mut card.text)
                 .hint_text(egui::RichText::new("Type here").color(color.gamma_multiply(0.5))),
-            Content::Image(_) => egui::TextEdit::singleline(&mut card.text).hint_text("Caption"),
+            _ => egui::TextEdit::singleline(&mut card.text).hint_text("Caption"),
         };
         let edit = edit
-            .id(egui::Id::unique(("card-text", id)))
+            .id(editor_id(id))
             .font(FontId::proportional(size * zoom))
             .text_color(color)
             .frame(egui::Frame::NONE)
@@ -2457,8 +2497,15 @@ impl App {
         } else if !response.has_focus() {
             self.editing = None;
         }
+        if response.changed() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            self.continue_checklist(ui.ctx(), id, response.id);
+        }
         self.fit_text(ui.ctx(), id);
     }
+}
+
+fn editor_id(id: CardId) -> egui::Id {
+    egui::Id::unique(("card-text", id))
 }
 
 fn file_dialog() -> rfd::AsyncFileDialog {
@@ -2512,11 +2559,17 @@ fn thumbs_height(card: &Card) -> f32 {
     card.attachments.len().div_ceil(thumb_columns(card)) as f32 * (THUMB + THUMB_GAP)
 }
 
+/// Room taken at the bottom of a note by what it carries besides text.
+fn below_text(card: &Card) -> f32 {
+    thumbs_height(card) + notes::targets_height(card) + notes::footer_height(card)
+}
+
 /// Where a note's attached images are drawn: in rows along its bottom.
 fn thumbs(card: &Card) -> Vec<Rect> {
     let columns = thumb_columns(card);
     let left = card.rect().min.x + NOTE_PADDING.x;
-    let top = card.rect().max.y - 18.0 - thumbs_height(card) + THUMB_GAP;
+    let bottom = card.rect().max.y - 18.0 - notes::footer_height(card);
+    let top = bottom - thumbs_height(card) + THUMB_GAP;
     (0..card.attachments.len())
         .map(|i| {
             let cell = vec2((i % columns) as f32, (i / columns) as f32);
@@ -2549,9 +2602,12 @@ impl Textures {
 fn text_rect(card: &Card) -> Rect {
     let rect = card.rect();
     match card.content {
-        Content::Note { .. } | Content::Text { .. } => {
+        Content::Note { .. }
+        | Content::Text { .. }
+        | Content::Area { .. }
+        | Content::Stamp { .. } => {
             let mut rect = rect.shrink2(padding(card));
-            rect.max.y -= thumbs_height(card);
+            rect.max.y -= below_text(card);
             rect
         }
         Content::Image(_) => Rect::from_min_max(
@@ -2567,7 +2623,9 @@ fn text_rect(card: &Card) -> Rect {
 /// Photos keep their proportions; notes can be any shape.
 fn resized(content: &Content, size: Vec2, delta: Vec2) -> Vec2 {
     match content {
-        Content::Note { .. } => (size + delta).max(vec2(80.0, 60.0)),
+        Content::Note { .. } | Content::Area { .. } | Content::Stamp { .. } => {
+            (size + delta).max(vec2(80.0, 60.0))
+        }
         // The height follows from the text once the drag ends.
         Content::Text { .. } => vec2((size.x + delta.x).max(60.0), size.y),
         Content::Image(_) => {

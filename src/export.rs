@@ -9,6 +9,7 @@ use eframe::egui::{Color32, ColorImage, Pos2, Rect};
 
 use crate::board::{Board, Card, CardId, Content, Error, NOTE_COLORS};
 use crate::photo;
+use crate::planning::{self, Status};
 
 const COLOR_NAMES: [&str; 10] = [
     "yellow",
@@ -172,6 +173,8 @@ fn markdown(board: &Board, name: &str, images: &[(CardId, String)]) -> String {
             },
             Content::Image(_) => "image".into(),
             Content::Text { .. } => "plain text".into(),
+            Content::Area { .. } => "named area".into(),
+            Content::Stamp { symbol, .. } => format!("stamp ({symbol:?})").to_lowercase(),
         };
         let _ = write!(
             out,
@@ -185,6 +188,20 @@ fn markdown(board: &Board, name: &str, images: &[(CardId, String)]) -> String {
             list(parents),
             list(branches),
         );
+        if let Some(status) = card.status {
+            let _ = writeln!(out, "- Status: {}", status.name().to_lowercase());
+        }
+        if let Some(due) = card.due {
+            let late = due < planning::today() && card.status != Some(Status::Done);
+            let late = if late { " (late)" } else { "" };
+            let _ = writeln!(out, "- Due: {due}{late}");
+        }
+        if let Some((done, all)) = planning::progress(&card.text) {
+            let _ = writeln!(out, "- Checklist: {done} of {all} done");
+        }
+        for target in &card.targets {
+            let _ = writeln!(out, "- Link: <{target}>");
+        }
         if card.collapsed {
             out.push_str("- Branches are collapsed on the board\n");
         }
@@ -236,8 +253,10 @@ fn title(card: &Card) -> String {
         title.push_str("...");
     }
     match card.content {
-        Content::Note { .. } | Content::Text { .. } => title,
         Content::Image(_) => format!("[image] {title}"),
+        Content::Area { .. } => format!("[area] {title}"),
+        Content::Stamp { .. } => format!("[stamp] {title}"),
+        _ => title,
     }
 }
 
@@ -254,17 +273,9 @@ mod tests {
     use std::sync::Arc;
 
     fn note(id: CardId, text: &str) -> Card {
-        Card {
-            attachments: vec![],
-            id,
-            pos: pos2(0.0, id as f32 * 100.0),
-            size: vec2(200.0, 130.0),
-            text: text.into(),
-            collapsed: false,
-            content: Content::Note {
-                color: NOTE_COLORS[2],
-            },
-        }
+        let rect = Rect::from_min_size(pos2(0.0, id as f32 * 100.0), vec2(200.0, 130.0));
+        let color = NOTE_COLORS[2];
+        Card::new(id, rect, text.into(), Content::Note { color })
     }
 
     #[test]
