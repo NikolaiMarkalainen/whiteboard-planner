@@ -12,6 +12,7 @@ mod picture;
 mod planning;
 mod sound;
 mod surface;
+mod writing;
 
 use eframe::egui;
 

@@ -190,6 +190,29 @@ fn thread_colour_changes_all_strings_or_only_the_selected_one() {
 }
 
 #[test]
+fn the_board_or_the_selection_is_written_out() {
+    let mut h = Harness::new();
+    let a = h.note(pos2(200.0, 200.0), "Alpha");
+    h.note(pos2(200.0, 500.0), "Beta");
+    for card in &mut h.app.board.cards {
+        card.status = Some(planning::Status::Todo);
+    }
+    h.app.clear_selection();
+    h.key(Key::W, Modifiers::NONE);
+    h.frame(vec![]);
+    assert!(h.app.written().contains("- Alpha\n- Beta\n"));
+    h.app.select_only(a);
+    h.frame(vec![]);
+    let text = h.app.written();
+    assert!(
+        text.contains("- Alpha\n") && !text.contains("Beta"),
+        "{text}"
+    );
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(h.app.write.is_none());
+}
+
+#[test]
 fn strings_connect_and_can_be_deleted() {
     let mut h = Harness::new();
     let a = h.note(pos2(300.0, 200.0), "A");
@@ -1111,6 +1134,19 @@ fn draw_menus() {
         h.frame(vec![]);
     }
     h.shoot(&Path::new(&dir).join("Find.png"));
+    if let Ok(path) = std::env::var("WRITE_BOARD") {
+        for tab in ["Status report", "Document", "Ask an AI"] {
+            let (mut h, _) = fresh();
+            h.app.open(path.clone().into());
+            h.clear_and_wait();
+            press(&mut h, "Write");
+            for _ in 0..4 {
+                h.frame(vec![]);
+            }
+            press(&mut h, tab);
+            h.shoot(&Path::new(&dir).join(format!("Write {tab}.png")));
+        }
+    }
     let (mut h, _) = fresh();
     let other = h.note(pos2(800.0, 300.0), "Getaway car");
     h.app.board.link(1, other);

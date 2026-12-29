@@ -122,7 +122,7 @@ fn color_name(color: Color32) -> String {
     }
 }
 
-fn markdown(board: &Board, name: &str, images: &[(CardId, String)]) -> String {
+pub fn markdown(board: &Board, name: &str, images: &[(CardId, String)]) -> String {
     let mut out = format!(
         "# Whiteboard: {name}\n\n\
          A pinboard of {} cards joined by {} strings. A string runs from a parent card to a \

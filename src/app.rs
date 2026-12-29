@@ -7,6 +7,7 @@ mod notes;
 mod search;
 mod stamps;
 mod strings;
+mod write;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -276,6 +277,8 @@ pub struct App {
     /// Only while the search bar is open.
     search: Option<search::Search>,
     flight: Option<search::Flight>,
+    /// Only while the panel with text made from the board is open.
+    write: Option<write::Write>,
     /// Kept up to date for due dates.
     today: chrono::NaiveDate,
     /// The web address being typed in the link menu.
@@ -340,6 +343,7 @@ impl Default for App {
             clip: Default::default(),
             search: None,
             flight: None,
+            write: None,
             today: planning::today(),
             link_text: String::new(),
             dialog: None,
@@ -918,6 +922,10 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(format!("{:.0}%", self.view.zoom * 100.0));
                 let hint = "Show the whole board (F)";
+                let hint = "Find a word on the board and fly to it (Ctrl+F)";
+                if ui.button("Find").on_hover_text(hint).clicked() {
+                    self.open_search();
+                }
                 if ui.button("Fit").on_hover_text(hint).clicked() {
                     self.fit_requested = true;
                 }
@@ -939,6 +947,7 @@ impl App {
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.canvas(ui));
         self.search_bar(&ctx);
+        self.write_panel(&ctx);
         self.view_image(&ctx);
         self.confirm_dialog(&ctx);
 
@@ -1013,6 +1022,8 @@ impl App {
             self.delete_selected();
         } else if self.search.is_some() && pressed(Modifiers::NONE, Key::Escape) {
             self.search = None;
+        } else if self.write.is_some() && pressed(Modifiers::NONE, Key::Escape) {
+            self.write = None;
         } else if pressed(Modifiers::NONE, Key::Escape) {
             self.clear_selection();
             self.selected_link = None;
@@ -1021,6 +1032,8 @@ impl App {
             self.tool = Tool::Select;
         } else if pressed(Modifiers::NONE, Key::V) {
             self.tool = Tool::Select;
+        } else if pressed(Modifiers::NONE, Key::W) {
+            self.toggle_write();
         } else if pressed(Modifiers::NONE, Key::Q) {
             self.toggle_duck();
         } else if pressed(Modifiers::NONE, Key::M) {
@@ -1142,6 +1155,15 @@ impl App {
                 ui.close();
             }
         });
+        let mut open = self.write.is_some();
+        let hint = "Make a status report, a document or a question for an AI from the board, or from what is selected (W)";
+        if ui
+            .toggle_value(&mut open, "Write")
+            .on_hover_text(hint)
+            .clicked()
+        {
+            self.toggle_write();
+        }
         ui.separator();
         if ui
             .button("Add note")
@@ -1209,11 +1231,6 @@ impl App {
             .clicked()
         {
             self.step_history(false);
-        }
-
-        let hint = "Find a word on the board and fly to it (Ctrl+F)";
-        if ui.button("Find").on_hover_text(hint).clicked() {
-            self.open_search();
         }
     }
 
@@ -1319,7 +1336,7 @@ impl App {
             _ => None,
         });
         let mut picked = selected.last().unwrap_or(self.note_color);
-        if !color_wheel::button(ui, "Note colour", &mut picked, &NOTE_COLORS) {
+        if !color_wheel::button(ui, "Notes", &mut picked, &NOTE_COLORS) {
             return;
         }
         self.note_color = picked;

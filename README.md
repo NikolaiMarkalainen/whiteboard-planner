@@ -22,7 +22,7 @@ cargo run --release
 | Due date | "Due date" in the toolbar, with a note selected. Late notes glow red until they are done |
 | Link to a web page or file | "Link" in the toolbar, drop any file on the window with the note selected, or just write the address in the note. Click it to open |
 | Enlarge an image | Click a thumbnail, or double-click a photo |
-| Colour notes | "Note colour" in the toolbar; also sets the colour of new notes |
+| Colour notes | "Notes" in the toolbar; also sets the colour of new notes |
 | Tie a string | Drag from a card's pin to another card, or to empty board for a new note |
 | Write on a string | Click the string, then type in the toolbar; its direction is there too |
 | Change the thread colour | "Thread" in the toolbar, for all strings, or only the one you clicked |
@@ -50,6 +50,20 @@ cargo run --release
 | Undo / redo | Ctrl+Z / Ctrl+Shift+Z |
 
 Boards are saved as single `.board` files (SQLite) with the original images inside.
+
+## Text from a board
+
+"Write" in the toolbar (or `W`) makes text from the whole board, or only from what is
+selected, ready to copy:
+
+- **Status report**: what is late, in progress, to do and done, with open steps and what
+  each task is waiting for (strings that say "blocks" or "needs").
+- **Document**: all the words in reading order, with named areas as chapters.
+- **Ask an AI**: a question with everything on the board under it, to paste into Claude or
+  another AI. Pick a ready-made question or write your own. Pictures and drawings are not
+  included; use "Export", "Text and images" for those.
+
+The app itself doesn't send the board anywhere.
 
 ## Sharing a board
 
