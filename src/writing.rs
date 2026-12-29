@@ -75,7 +75,7 @@ fn area_of<'a>(board: &'a Board, card: &Card) -> Option<&'a Card> {
 }
 
 /// The first line of a card, without a tick box in front.
-fn title(card: &Card) -> &str {
+pub fn title(card: &Card) -> &str {
     let line = card.text.lines().map(str::trim).find(|l| !l.is_empty());
     match line {
         Some(line) => match planning::tick_box(line) {
@@ -88,21 +88,6 @@ fn title(card: &Card) -> &str {
 
 fn is_task(card: &Card) -> bool {
     card.status.is_some() || card.due.is_some() || planning::progress(&card.text).is_some()
-}
-
-/// What a card waits for, going by the words on its strings.
-fn waits_for<'a>(board: &'a Board, card: &Card) -> Vec<&'a Card> {
-    let blockers = board.links.iter().filter_map(|l| {
-        let id = match l.label.trim().to_lowercase().as_str() {
-            "blocks" if l.to == card.id => l.from,
-            "needs" if l.from == card.id => l.to,
-            _ => return None,
-        };
-        board.card(id)
-    });
-    blockers
-        .filter(|c| c.status != Some(Status::Done))
-        .collect()
 }
 
 /// Where everything stands, sorted by how much attention it needs.
@@ -118,7 +103,7 @@ pub fn report(board: &Board, name: &str, today: NaiveDate) -> String {
         );
         return out;
     }
-    let done = |c: &Card| c.status == Some(Status::Done);
+    let done = Card::is_done;
     let late = |c: &Card| !done(c) && c.due.is_some_and(|d| d < today);
     let all = tasks.len();
     let finished = tasks.iter().filter(|c| done(c)).count();
@@ -130,7 +115,7 @@ pub fn report(board: &Board, name: &str, today: NaiveDate) -> String {
     out.push_str(".\n");
 
     let section = |c: &Card| match c.status {
-        Some(Status::Done) => 3,
+        _ if done(c) => 3,
         _ if late(c) => 0,
         Some(Status::Doing) => 1,
         _ => 2,
@@ -161,7 +146,7 @@ pub fn report(board: &Board, name: &str, today: NaiveDate) -> String {
                 facts.push(format!("{ticked} of {boxes} steps done"));
             }
             if !done(card) {
-                let names: Vec<_> = waits_for(board, card).iter().map(|c| title(c)).collect();
+                let names: Vec<_> = board.blockers(card.id).iter().map(|c| title(c)).collect();
                 if !names.is_empty() {
                     facts.push(format!("waiting for {}", names.join(" and ")));
                 }
@@ -267,6 +252,102 @@ fn write_card(card: &Card, out: &mut String) {
     }
 }
 
+/// A note to make from an answer, and the card it is about.
+#[derive(Debug, PartialEq)]
+pub struct Idea {
+    pub text: String,
+    pub about: Option<CardId>,
+}
+
+/// What a list item says, and how far it is indented.
+fn list_item(line: &str) -> Option<(usize, &str)> {
+    let text = line.trim_start();
+    let indent = line.len() - text.len();
+    let bullet = ["- ", "* ", "• "].iter().find_map(|b| text.strip_prefix(b));
+    let number = || {
+        let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
+        let rest = rest.strip_prefix(". ").or(rest.strip_prefix(") "));
+        rest.filter(|_| text.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    Some((indent, bullet.or_else(number)?.trim()))
+}
+
+/// Splits an answer into notes: one for each point of its lists, with points below
+/// those as tick boxes. Without a list, every paragraph becomes a note.
+pub fn ideas(answer: &str, board: &Board) -> Vec<Idea> {
+    let answer = answer.replace("**", "");
+    let items = answer.lines().filter_map(list_item);
+    let texts: Vec<String> = match items.map(|(indent, _)| indent).min() {
+        None => {
+            let lines: Vec<&str> = answer.lines().map(str::trim).collect();
+            let paragraphs = lines.split(|l| l.is_empty()).filter(|p| !p.is_empty());
+            paragraphs.map(|p| headed(&p.join(" "))).collect()
+        }
+        Some(outer) => {
+            let mut points: Vec<(String, Vec<String>)> = vec![];
+            // Text between lists, such as an introduction, belongs to no point.
+            let mut inside = false;
+            for line in answer.lines().filter(|l| !l.trim().is_empty()) {
+                match (list_item(line), points.last_mut()) {
+                    (Some((indent, text)), Some((_, steps))) if indent > outer && inside => {
+                        steps.push(text.into());
+                    }
+                    (Some((_, text)), _) => {
+                        points.push((text.into(), vec![]));
+                        inside = true;
+                    }
+                    (None, Some((text, steps))) if inside && line.starts_with(' ') => {
+                        let last = steps.last_mut().unwrap_or(text);
+                        last.push(' ');
+                        last.push_str(line.trim());
+                    }
+                    _ => inside = false,
+                }
+            }
+            let write = |(text, steps): (String, Vec<String>)| {
+                let steps = steps.iter().map(|s| format!("\n[ ] {s}"));
+                headed(&text) + &steps.collect::<String>()
+            };
+            points.into_iter().map(write).collect()
+        }
+    };
+    let idea = |text: String| Idea {
+        about: about(&text, board),
+        text,
+    };
+    texts.into_iter().map(idea).collect()
+}
+
+/// Puts a short title in front of a colon on a line of its own.
+fn headed(text: &str) -> String {
+    match text.split_once(": ") {
+        Some((title, rest)) if title.chars().count() <= 60 => {
+            format!("{}\n\n{}", title.trim(), rest.trim())
+        }
+        _ => text.trim().into(),
+    }
+}
+
+/// The card whose title comes first in the text; the longest if several do.
+fn about(text: &str, board: &Board) -> Option<CardId> {
+    let text = text.to_lowercase();
+    let found = board.cards.iter().filter_map(|card| {
+        let title = title(card).to_lowercase();
+        let named = !matches!(card.content, Content::Area { .. } | Content::Stamp { .. });
+        if !named || card.text.trim().is_empty() || title.chars().count() < 3 {
+            return None;
+        }
+        let whole_words = |(at, _): &(usize, &str)| {
+            let before = text[..*at].chars().next_back();
+            let after = text[at + title.len()..].chars().next();
+            !before.into_iter().chain(after).any(char::is_alphanumeric)
+        };
+        let (at, _) = text.match_indices(&title).find(whole_words)?;
+        Some((at, std::cmp::Reverse(title.len()), card.id))
+    });
+    found.min().map(|(_, _, id)| id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,6 +413,34 @@ mod tests {
              ## Other notes\n\n\
              Just an idea\n"
         );
+    }
+
+    #[test]
+    fn answers_become_notes_about_the_cards_they_name() {
+        let answer = "Here is what I would do:\n\n\
+            1. **Finish Launch event**: Fix the bug waits for it.\n   - Order food\n   - Invite\n     everyone\n\
+            2. Logotype is not the logo\n\n\
+            10) Call: someone\n\nThat is all.";
+        let idea = |text: &str, about| Idea {
+            text: text.into(),
+            about,
+        };
+        assert_eq!(
+            ideas(answer, &sample()),
+            [
+                idea(
+                    "Finish Launch event\n\nFix the bug waits for it.\n[ ] Order food\n[ ] Invite everyone",
+                    Some(1)
+                ),
+                idea("Logotype is not the logo", Some(3)),
+                idea("Call\n\nsomeone", None),
+            ]
+        );
+        assert_eq!(
+            ideas("First\npart.\n\nSecond part.", &sample()),
+            [idea("First part.", None), idea("Second part.", None)]
+        );
+        assert!(ideas(" \n", &sample()).is_empty());
     }
 
     #[test]

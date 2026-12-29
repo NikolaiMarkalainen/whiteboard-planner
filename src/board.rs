@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::duck::Pose;
-use crate::planning::Status;
+use crate::planning::{self, Status};
 use chrono::NaiveDate;
 use eframe::egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 use rusqlite::{Connection, OpenFlags, params};
@@ -190,6 +190,14 @@ impl Card {
             status: None,
             due: None,
             targets: vec![],
+        }
+    }
+
+    /// Marked as done, or a checklist with every box ticked and no other status.
+    pub fn is_done(&self) -> bool {
+        match self.status {
+            Some(status) => status == Status::Done,
+            None => planning::progress(&self.text).is_some_and(|(done, all)| done == all),
         }
     }
 
@@ -494,6 +502,20 @@ impl Board {
             }
         }
         found
+    }
+
+    /// The unfinished cards that `id` waits for, going by the words on its strings.
+    pub fn blockers(&self, id: CardId) -> Vec<&Card> {
+        let before = self.links.iter().filter_map(|l| {
+            let words = l.label.trim().to_lowercase();
+            match words.as_str() {
+                "blocks" if l.to == id => Some(l.from),
+                "needs" | "waits for" | "blocked by" | "depends on" if l.from == id => Some(l.to),
+                _ => None,
+            }
+        });
+        let cards = before.filter_map(|id| self.card(id));
+        cards.filter(|c| !c.is_done()).collect()
     }
 
     /// Cards tucked away inside a collapsed branch.

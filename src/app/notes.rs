@@ -8,6 +8,7 @@ use eframe::egui::{Galley, Painter};
 use super::*;
 use crate::links;
 use crate::planning::{self, Status};
+use crate::writing;
 
 const FOOTER_ROW: f32 = 16.0;
 const FOOTER_FONT: f32 = 11.5;
@@ -287,6 +288,46 @@ impl App {
     fn is_late(&self, card: &Card) -> bool {
         let late = card.due.is_some_and(|due| due < self.today);
         late && card.status != Some(Status::Done) && is_note(card)
+    }
+
+    /// Fades a note towards the board while it waits for others, and says for which.
+    pub(super) fn paint_waiting(&self, painter: &Painter, card: &Card) {
+        if !is_note(card) {
+            return;
+        }
+        let blockers = match card.is_done() {
+            true => vec![],
+            false => self.board.blockers(card.id),
+        };
+        let id = egui::Id::unique(("waiting", card.id));
+        let ctx = painter.ctx();
+        let fade = ctx.animate_bool_with_time(id, !blockers.is_empty(), 0.6);
+        let zoom = self.view.zoom;
+        let rect = self.view.rect(card.rect());
+        let veil = self.board.color.gamma_multiply(0.42 * fade);
+        painter.rect_filled(rect, 1.5 * zoom, veil);
+        let Some(first) = blockers.first().filter(|_| FOOTER_FONT * zoom > 3.0) else {
+            return;
+        };
+        let more = match blockers.len() {
+            1 => String::new(),
+            n => format!(" and {} more", n - 1),
+        };
+        let mut job = LayoutJob::simple_singleline(
+            format!("Waiting for {}{more}", writing::title(first)),
+            FontId::proportional(FOOTER_FONT * zoom),
+            CHALK,
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 34.0 * zoom);
+        let galley = ctx.fonts_mut(|f| f.layout_job(job));
+        // Hangs over the bottom edge, so it never covers what the note says.
+        let size = galley.size() + vec2(14.0, 5.0) * zoom;
+        let left = rect.left_bottom() + vec2(10.0 * zoom, -size.y * 0.35);
+        let tag = Rect::from_min_size(left, size);
+        painter.rect_filled(tag, 2.0 * zoom, Color32::from_rgb(52, 56, 62));
+        let edge = Stroke::new(zoom.clamp(0.5, 1.5), Color32::from_white_alpha(60));
+        painter.rect_stroke(tag, 2.0 * zoom, edge, StrokeKind::Inside);
+        painter.galley(tag.center() - galley.size() / 2.0, galley, CHALK);
     }
 
     /// A thin red edge around late notes.

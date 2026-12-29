@@ -231,9 +231,40 @@ fn claude_answers_in_the_write_panel() {
     }
     let answer = h.app.answer().unwrap();
     assert!(answer.contains("status on"), "{answer}");
+    h.app.place_answer(&ctx);
+    h.frame(vec![]);
+    let area = h.app.board.cards.iter().find(|c| c.is_area()).unwrap();
+    let inside: Vec<_> = h.app.board.contents(area).collect();
+    assert_eq!(inside.len(), h.app.board.cards.len() - 2);
+    assert!(h.app.board.area.contains_rect(area.rect()));
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.app.board.cards.len(), 1);
     // Without Claude Code, it says what to do.
+    h.key(Key::W, Modifiers::NONE);
     h.app.ask_claude(&ctx, None);
     assert!(h.app.answer().unwrap().contains("claude auth login"));
+}
+
+#[test]
+fn notes_wait_until_what_blocks_them_is_done() {
+    let mut h = Harness::new();
+    let a = h.note(pos2(200.0, 200.0), "First");
+    let b = h.note(pos2(600.0, 200.0), "Second");
+    let c = h.note(pos2(600.0, 500.0), "[x] One\n[ ] Two");
+    h.app.tie(a, b);
+    h.app.tie(b, c);
+    let waiting = |h: &Harness, id| -> Vec<CardId> {
+        h.app.board.blockers(id).iter().map(|c| c.id).collect()
+    };
+    assert_eq!(waiting(&h, b), []);
+    h.app.board.links[0].label = "Blocks ".into();
+    h.app.board.links[1].label = "needs".into();
+    assert_eq!(waiting(&h, b), [a, c]);
+    assert_eq!((waiting(&h, a), waiting(&h, c)), (vec![], vec![]));
+    h.frame(vec![]);
+    h.app.board.card_mut(a).unwrap().status = Some(planning::Status::Done);
+    h.app.board.card_mut(c).unwrap().text = "[x] One\n[x] Two".into();
+    assert_eq!(waiting(&h, b), []);
 }
 
 #[test]
@@ -1169,6 +1200,21 @@ fn draw_menus() {
             }
             press(&mut h, tab);
             h.shoot(&Path::new(&dir).join(format!("Write {tab}.png")));
+            if tab == "Ask an AI" {
+                let (mut h, _) = fresh();
+                h.app.open(path.clone().into());
+                let answer = "Here is the order I would take:\n\n\
+                    1. Send the report: It is due today and nothing holds it up.\n\
+                    2. Finish Launch event: It blocks the late login bug.\n   - Order the catering\n   - Make the playlist\n\
+                    3. Fix the login bug: Three days late, so start as soon as the event is ready.\n\
+                    4. Set new dates: Several notes have no date at all.\n";
+                h.app.show_answer(2, answer);
+                h.clear_and_wait();
+                h.shoot(&Path::new(&dir).join("Answer.png"));
+                press(&mut h, "Add as notes");
+                h.clear_and_wait();
+                h.shoot(&Path::new(&dir).join("Placed.png"));
+            }
             if tab == "Ask an AI" && std::env::var("ASK_CLAUDE").is_ok() {
                 press(&mut h, "Ask Claude");
                 h.shoot(&Path::new(&dir).join("Asking.png"));

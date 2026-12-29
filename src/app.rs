@@ -2573,6 +2573,7 @@ impl App {
                 self.paint_text(painter, card, text_area);
             }
             self.paint_extras(painter, card);
+            self.paint_waiting(painter, card);
             if card.collapsed {
                 let count = self.board.descendants(card.id).len();
                 let font = FontId::proportional((14.0 * zoom).max(9.0));

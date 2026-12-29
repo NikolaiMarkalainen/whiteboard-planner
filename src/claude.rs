@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 const ROLE: &str = "You help someone make sense of a pinboard they use for planning. Answer the \
     question at the top of the message, using the board below it. Write plain text that reads \
-    well without rendering: short paragraphs, simple dashes for lists, no tables, no bold. Call \
-    cards by their titles rather than their numbers.";
+    well without rendering: short paragraphs, simple dashes for lists, no tables, no bold. Start \
+    each point of a list with a short title and a colon, then say the rest in a sentence or two. \
+    Call cards by their exact titles rather than their numbers.";
 
 pub const MISSING: &str = "Claude Code isn't installed on this computer. Get it from \
     https://claude.com/claude-code, then run \"claude auth login\" in a terminal once.\n\n\

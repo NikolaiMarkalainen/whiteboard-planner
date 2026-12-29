@@ -5,6 +5,14 @@ use super::*;
 use crate::claude::{self, Asking};
 use crate::writing::{self, QUESTIONS};
 
+/// The question whose answer becomes things to do.
+const NEXT_STEPS: &str = "Next steps";
+/// Notes made from an answer.
+const WIDTH: f32 = 220.0;
+const GAP: f32 = 26.0;
+/// Above the first of them, for the title of their area.
+const HEADROOM: f32 = 60.0;
+
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Report,
@@ -22,7 +30,9 @@ pub(super) struct Write {
     /// A question Claude is working on.
     asking: Option<Asking>,
     /// What Claude said, or why it couldn't. Shown in place of the text.
-    answer: Option<String>,
+    answer: Option<Result<String, String>>,
+    /// The question that was sent.
+    asked: String,
 }
 
 impl App {
@@ -37,6 +47,7 @@ impl App {
                 copied: false,
                 asking: None,
                 answer: None,
+                asked: String::new(),
             }),
         };
     }
@@ -45,19 +56,93 @@ impl App {
     pub(super) fn ask_claude(&mut self, ctx: &egui::Context, program: Option<PathBuf>) {
         let Some(write) = &mut self.write else { return };
         let Some(program) = program else {
-            write.answer = Some(claude::MISSING.into());
+            write.answer = Some(Err(claude::MISSING.into()));
             return;
         };
+        write.asked = write.question.clone();
         let ctx = ctx.clone();
         match Asking::start(&program, write.text.clone(), move || ctx.request_repaint()) {
             Ok(asking) => write.asking = Some(asking),
-            Err(problem) => write.answer = Some(problem),
+            Err(problem) => write.answer = Some(Err(problem)),
+        }
+    }
+
+    /// Turns the answer into notes on an area of their own, beside everything else.
+    pub(super) fn place_answer(&mut self, ctx: &egui::Context) {
+        let Some(write) = &self.write else { return };
+        let Some(Ok(answer)) = &write.answer else {
+            return;
+        };
+        let ideas = writing::ideas(answer, &self.board);
+        if ideas.is_empty() {
+            return;
+        }
+        let name = QUESTIONS.iter().find(|(_, q)| *q == write.asked);
+        let name = name.map_or("Answer", |(name, _)| name);
+        let to_do = name == NEXT_STEPS;
+        let title = format!("Claude: {name}");
+
+        let corner = match self.board.bounds() {
+            Some(bounds) => bounds.right_top() + vec2(90.0, HEADROOM),
+            None => self.board.area.min + vec2(90.0, HEADROOM),
+        };
+        let columns = (ideas.len() as f32).sqrt().ceil().min(4.0) as usize;
+        let color = self.note_color;
+        let mut y = corner.y;
+        let mut bounds = Rect::NOTHING;
+        let count = ideas.len();
+        for row in ideas.chunks(columns) {
+            let mut bottom = y;
+            for (column, idea) in row.iter().enumerate() {
+                let min = pos2(corner.x + column as f32 * (WIDTH + GAP), y);
+                let size = vec2(WIDTH, 110.0);
+                let center = min + size / 2.0;
+                let content = Content::Note { color };
+                let id = self.add_card(center, size, idea.text.clone(), content);
+                self.fit_text(ctx, id);
+                if let Some(card) = self.board.card_mut(id) {
+                    card.status = to_do.then_some(planning::Status::Todo);
+                    bottom = bottom.max(card.rect().max.y);
+                    bounds = bounds.union(card.rect());
+                }
+                if let Some(about) = idea.about {
+                    self.tie(about, id);
+                }
+            }
+            y = bottom + GAP;
+        }
+        let rect = areas::around_cards(bounds);
+        let content = Content::Area {
+            color: self.area_color,
+        };
+        self.add_card(rect.center(), rect.size(), title, content);
+        self.board.raise(&HashSet::new());
+        self.board.grow();
+        self.fit_requested = true;
+        self.sounds.play(Sound::Pin);
+        self.status = match count {
+            1 => "Added 1 note. Ctrl+Z takes it away again".into(),
+            n => format!("Added {n} notes. Ctrl+Z takes them away again"),
+        };
+        self.write = None;
+    }
+
+    /// As if Claude had answered one of the ready-made questions.
+    #[cfg(test)]
+    pub(super) fn show_answer(&mut self, question: usize, answer: &str) {
+        self.toggle_write();
+        if let Some(write) = &mut self.write {
+            write.kind = Kind::ForAi;
+            write.asked = QUESTIONS[question].1.into();
+            write.answer = Some(Ok(answer.into()));
         }
     }
 
     #[cfg(test)]
     pub(super) fn answer(&self) -> Option<&str> {
-        self.write.as_ref()?.answer.as_deref()
+        match self.write.as_ref()?.answer.as_ref()? {
+            Ok(text) | Err(text) => Some(text),
+        }
     }
 
     #[cfg(test)]
@@ -88,11 +173,11 @@ impl App {
         let down = if self.search.is_some() { 64.0 } else { 12.0 };
         let Some(write) = &mut self.write else { return };
         if let Some(answer) = write.asking.as_ref().and_then(Asking::poll) {
-            write.answer = Some(answer.unwrap_or_else(|problem| problem));
+            write.answer = Some(answer);
             write.asking = None;
             write.copied = false;
         }
-        let (mut close, mut ask) = (false, false);
+        let (mut close, mut ask, mut place) = (false, false, false);
         egui::Area::new(egui::Id::unique("write"))
             .order(egui::Order::Foreground)
             .pivot(Align2::RIGHT_TOP)
@@ -110,7 +195,10 @@ impl App {
                                 .on_hover_text(hint);
                         }
                     });
-                    let answered = write.kind == Kind::ForAi && write.answer.is_some();
+                    let answer = write.answer.as_ref().filter(|_| write.kind == Kind::ForAi);
+                    let useful = answer.is_some_and(Result::is_ok);
+                    let answer = answer.map(|(Ok(text) | Err(text))| text.clone());
+                    let answered = answer.is_some();
                     if write.kind == Kind::ForAi && !answered {
                         ui.horizontal_wrapped(|ui| {
                             for (name, question) in QUESTIONS {
@@ -144,8 +232,7 @@ impl App {
                         .max_height(height)
                         .show(ui, |ui| {
                             // Can be selected, but not changed.
-                            let answer = write.answer.as_deref().filter(|_| answered);
-                            let mut text = answer.unwrap_or(&write.text);
+                            let mut text = answer.as_deref().unwrap_or(&write.text);
                             let field = egui::TextEdit::multiline(&mut text)
                                 .id(egui::Id::unique("write-text"))
                                 .desired_width(f32::INFINITY);
@@ -154,9 +241,12 @@ impl App {
                     ui.horizontal(|ui| {
                         let label = if write.copied { "Copied" } else { "Copy" };
                         if ui.button(label).clicked() {
-                            let answer = write.answer.as_ref().filter(|_| answered);
-                            ctx.copy_text(answer.unwrap_or(&write.text).clone());
+                            ctx.copy_text(answer.as_ref().unwrap_or(&write.text).clone());
                             write.copied = true;
+                        }
+                        let hint = "Makes a note of each point, tied to the note it is about";
+                        if useful {
+                            place = ui.button("Add as notes").on_hover_text(hint).clicked();
                         }
                         if answered {
                             if ui.button("Ask again").clicked() {
@@ -183,6 +273,9 @@ impl App {
             });
         if ask {
             self.ask_claude(ctx, claude::find());
+        }
+        if place {
+            self.place_answer(ctx);
         }
         if close {
             self.write = None;

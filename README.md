@@ -25,6 +25,7 @@ cargo run --release
 | Colour notes | "Notes" in the toolbar; also sets the colour of new notes |
 | Tie a string | Drag from a card's pin to another card, or to empty board for a new note |
 | Write on a string | Click the string, then type in the toolbar; its direction is there too |
+| Show what waits for what | Write "blocks" on the string from the first note to the second, or "needs" the other way round. The waiting note is dimmed until the first is done |
 | Change the thread colour | "Thread" in the toolbar, for all strings, or only the one you clicked |
 | Make the strings swing | Click empty board near them, or move a card |
 | Add a branch | Select a card and press `B` |
@@ -61,7 +62,8 @@ selected, ready to copy:
 - **Document**: all the words in reading order, with named areas as chapters.
 - **Ask an AI**: a question with everything on the board under it. Pick a ready-made question
   or write your own, then press "Ask Claude" to get the answer in the panel, or copy it into
-  any AI. Pictures and drawings are not included; use "Export", "Text and images" for those.
+  any AI. "Add as notes" turns each point of the answer into a note, tied to the note it is
+  about. Pictures and drawings are not included; use "Export", "Text and images" for those.
 
 "Ask Claude" needs [Claude Code](https://claude.com/claude-code), signed in once with
 `claude auth login`, and counts towards your own Claude plan. It sends the text on show when

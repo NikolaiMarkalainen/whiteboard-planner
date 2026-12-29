@@ -25,16 +25,19 @@ pub(super) fn touches(card: &Card, p: Pos2) -> bool {
     rect.contains(p) && !inside.contains(p)
 }
 
+/// Leaves room for the title above the cards.
+pub(super) fn around_cards(bounds: Rect) -> Rect {
+    let mut rect = bounds.expand(30.0);
+    rect.min.y -= HEADER - 6.0;
+    rect
+}
+
 impl App {
     /// An area around whatever is selected, or else an empty one in the middle.
     pub(super) fn add_area(&mut self) {
         let around = self.bounds_of(&self.selection, &self.ink_selection);
         let rect = match around {
-            Some(bounds) => {
-                let mut rect = bounds.expand(30.0);
-                rect.min.y -= HEADER - 6.0;
-                rect
-            }
+            Some(bounds) => around_cards(bounds),
             None => Rect::from_center_size(self.center(), vec2(520.0, 360.0)),
         };
         let color = self.area_color;
