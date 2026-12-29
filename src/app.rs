@@ -921,11 +921,11 @@ impl App {
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(format!("{:.0}%", self.view.zoom * 100.0));
-                let hint = "Show the whole board (F)";
                 let hint = "Find a word on the board and fly to it (Ctrl+F)";
                 if ui.button("Find").on_hover_text(hint).clicked() {
                     self.open_search();
                 }
+                let hint = "Show the whole board (F)";
                 if ui.button("Fit").on_hover_text(hint).clicked() {
                     self.fit_requested = true;
                 }
