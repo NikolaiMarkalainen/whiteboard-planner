@@ -200,6 +200,33 @@ impl Physics {
     }
 }
 
+/// How squashed the rubber duck is: 0 is its own shape, 1 is squeezed flat. It swings
+/// past 0 when let go.
+#[derive(Default)]
+pub struct Squeeze {
+    pub amount: f32,
+    speed: f32,
+}
+
+impl Squeeze {
+    /// Returns whether it is still moving.
+    pub fn update(&mut self, held: bool, dt: f32) -> bool {
+        let target = if held { 1.0 } else { 0.0 };
+        let (stiffness, damping) = if held { (900.0, 45.0) } else { (420.0, 9.0) };
+        const STEPS: usize = 8;
+        let dt = dt.min(0.05) / STEPS as f32;
+        for _ in 0..STEPS {
+            self.speed += ((target - self.amount) * stiffness - self.speed * damping) * dt;
+            self.amount += self.speed * dt;
+        }
+        if (self.amount - target).abs() < 0.002 && self.speed.abs() < 0.02 {
+            (self.amount, self.speed) = (target, 0.0);
+            return false;
+        }
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

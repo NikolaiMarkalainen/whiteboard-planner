@@ -14,8 +14,8 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 const APPLICATION_ID: i32 = 0x5742_504C;
 /// 1: cards and strings. 2: adds board colour and texture, ink, and text boxes.
 /// 3: adds images attached to notes. 4: adds the lamp,
-/// and lets notes be any colour.
-const FORMAT_VERSION: i32 = 4;
+/// and lets notes be any colour. 5: adds the duck.
+const FORMAT_VERSION: i32 = 5;
 
 /// White border around a photo, and the strip under it for the caption.
 pub const PHOTO_BORDER: f32 = 8.0;
@@ -228,6 +228,8 @@ pub struct Board {
     pub ink: Vec<Ink>,
     /// Only if it is switched on.
     pub lamp: Option<Lamp>,
+    /// Where the rubber duck sits, if it is out.
+    pub duck: Option<Pos2>,
 }
 
 /// Its brightness is how bright the colour is.
@@ -249,6 +251,7 @@ impl Default for Board {
             links: vec![],
             ink: vec![],
             lamp: None,
+            duck: None,
         }
     }
 }
@@ -383,6 +386,7 @@ impl Board {
                 text TEXT NOT NULL, collapsed INTEGER NOT NULL,
                 color INTEGER NOT NULL, image BLOB, font_size REAL
             );
+            CREATE TABLE duck (x REAL NOT NULL, y REAL NOT NULL);
             CREATE TABLE lamp (x REAL NOT NULL, y REAL NOT NULL, color INTEGER NOT NULL,
                 shadows REAL NOT NULL);
             CREATE TABLE attachments (
@@ -433,6 +437,9 @@ impl Board {
                     params![c.id, position as i64, image.as_slice()],
                 )?;
             }
+        }
+        if let Some(duck) = self.duck {
+            tx.execute("INSERT INTO duck VALUES (?1, ?2)", params![duck.x, duck.y])?;
         }
         if let Some(Lamp {
             pos,
@@ -541,6 +548,13 @@ impl Board {
             links,
             ..Self::default()
         };
+        if version >= 5 {
+            let mut query = db.prepare("SELECT x, y FROM duck")?;
+            let mut rows = query.query([])?;
+            if let Some(r) = rows.next()? {
+                board.duck = Some(pos2(r.get(0)?, r.get(1)?));
+            }
+        }
         if version >= 4 {
             let mut query = db.prepare("SELECT x, y, color, shadows FROM lamp")?;
             let mut rows = query.query([])?;
@@ -643,6 +657,7 @@ mod tests {
         let mut b = board(&[(1, 2), (2, 3)]);
         b.cards[3].content = Content::Image(Arc::new(vec![1, 2, 3]));
         b.cards[0].collapsed = true;
+        b.duck = Some(pos2(-7.0, 88.5));
         b.lamp = Some(Lamp {
             pos: pos2(12.0, -34.5),
             color: Color32::from_rgb(9, 80, 255),
@@ -675,6 +690,9 @@ mod tests {
         let b = board(&[(1, 2)]);
         b.save(&path).unwrap();
         let db = Connection::open(&path).unwrap();
+        db.execute_batch("DROP TABLE duck; PRAGMA user_version = 4;")
+            .unwrap();
+        assert_eq!(Board::load(&path).unwrap().duck, None);
         db.execute_batch("DROP TABLE lamp; UPDATE cards SET color = 2; PRAGMA user_version = 3;")
             .unwrap();
         assert_eq!(Board::load(&path).unwrap(), b);

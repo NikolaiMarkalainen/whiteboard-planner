@@ -30,6 +30,7 @@ cargo run --release
 | Back to selecting | `V` or `Esc` |
 | Board colour and texture | "Board" in the toolbar |
 | Light the board with a lamp | `L`, or "Lamp" in the toolbar; drag its head to move it, and pick its colour, direction and shadow length under "Light" |
+| Rubber duck | `Q` or "Duck"; hold the mouse on it to squeeze it, drag to move it |
 | Expand the board | "Expand" in the toolbar, drag any side of the frame, or just put something past the edge |
 | Select several notes and drawings | `M` or "Select area", then drag a box; or Ctrl+click, or Shift+drag |
 | Move a selection | Drag anything in it |

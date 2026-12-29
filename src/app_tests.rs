@@ -352,6 +352,40 @@ fn notes_and_drawings_move_together() {
 }
 
 #[test]
+fn duck_squashes_while_held_and_bounces_back() {
+    let mut h = Harness::new();
+    h.key(Key::Q, Modifiers::NONE);
+    assert!(h.app.board.duck.is_some());
+    // Its usual corner is outside this small window.
+    let duck = pos2(100.0, 100.0);
+    h.app.board.duck = Some(duck);
+    h.frame(vec![]);
+    let p = h.app.view.to_screen(duck);
+    h.frame(vec![Event::PointerMoved(p)]);
+    h.frame(vec![h.button(p, true)]);
+    for _ in 0..10 {
+        h.frame(vec![]);
+    }
+    assert!(h.app.squeeze.amount > 0.9 && h.app.squeaked.is_some());
+    h.frame(vec![h.button(p, false)]);
+    let mut lowest = 0.0f32;
+    for _ in 0..100 {
+        h.frame(vec![]);
+        lowest = lowest.min(h.app.squeeze.amount);
+    }
+    assert!(lowest < -0.05, "it should overshoot: {lowest}");
+    assert_eq!(h.app.squeeze.amount, 0.0);
+    // Squeezing changed nothing on the board.
+    assert_eq!(h.app.board.duck, Some(duck));
+
+    h.drag(p, p - vec2(200.0, 90.0));
+    let moved = h.app.board.duck.unwrap() - duck;
+    assert!((moved + vec2(200.0, 90.0)).length() < 0.1, "{moved:?}");
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.app.board.duck, Some(duck));
+}
+
+#[test]
 fn zoom_keeps_the_point_under_the_cursor() {
     let mut view = View {
         pan: vec2(30.0, -20.0),

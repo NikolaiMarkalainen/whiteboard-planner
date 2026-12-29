@@ -18,7 +18,7 @@ use crate::board::{
 use crate::color_wheel::{self, CHALK, INK, menu, readable_on};
 use crate::export;
 use crate::photo;
-use crate::physics::{Key as RopeKey, Physics};
+use crate::physics::{Key as RopeKey, Physics, Squeeze};
 use crate::surface::{self, Light, Surface};
 
 const NOTE_SIZE: Vec2 = vec2(180.0, 180.0);
@@ -35,6 +35,8 @@ const SELECTED: Color32 = Color32::from_rgb(40, 120, 240);
 /// Thumbnails of images attached to a note.
 const THUMB: f32 = 46.0;
 const THUMB_GAP: f32 = 7.0;
+/// Seconds that "Squeak!" floats up from the duck.
+const SQUEAK_TIME: f64 = 0.9;
 const LIGHT_COLORS: [Color32; 10] = [
     Color32::from_rgb(255, 214, 150),
     Color32::from_rgb(255, 172, 84),
@@ -138,6 +140,10 @@ enum Drag {
     Erase {
         last: Pos2,
     },
+    /// `offset` is from the pointer to the middle of the duck.
+    Duck {
+        offset: Vec2,
+    },
     /// `offset` is from the pointer to the middle of the lamp.
     Lamp {
         offset: Vec2,
@@ -201,6 +207,9 @@ pub struct App {
     text_size: f32,
     /// Colour for new notes.
     note_color: Color32,
+    squeeze: Squeeze,
+    /// When the duck last squeaked.
+    squeaked: Option<f64>,
     /// Colour the lamp gets when it is switched on.
     lamp_color: Color32,
     /// The image opened large: its card, and which attachment (`None` is the photo itself).
@@ -246,6 +255,8 @@ impl Default for App {
             eraser_width: 30.0,
             text_size: 26.0,
             note_color: NOTE_COLORS[0],
+            squeeze: Squeeze::default(),
+            squeaked: None,
             lamp_color: LIGHT_COLORS[0],
             viewer: None,
             textures: Textures::default(),
@@ -795,6 +806,8 @@ impl App {
             self.tool = Tool::Select;
         } else if pressed(Modifiers::NONE, Key::V) {
             self.tool = Tool::Select;
+        } else if pressed(Modifiers::NONE, Key::Q) {
+            self.toggle_duck();
         } else if pressed(Modifiers::NONE, Key::M) {
             self.tool = Tool::Area;
         } else if pressed(Modifiers::NONE, Key::P) {
@@ -918,6 +931,15 @@ impl App {
             self.toggle_lamp();
         }
         self.lamp_menu(ui);
+        let mut out = self.board.duck.is_some();
+        let hint = "A rubber duck to talk to. Squeeze it! (Q)";
+        if ui
+            .toggle_value(&mut out, "Duck")
+            .on_hover_text(hint)
+            .clicked()
+        {
+            self.toggle_duck();
+        }
         ui.separator();
         for (tool, name, hint) in [
             (Tool::Select, "Select", "Move and connect things (V)"),
@@ -1392,6 +1414,74 @@ impl App {
         (self.view.to_screen(lamp).distance(p) <= reach).then_some(lamp)
     }
 
+    /// The middle of the duck, if the pointer is on it.
+    fn duck_at(&self, p: Pos2) -> Option<Pos2> {
+        let duck = self.board.duck?;
+        let size = Vec2::splat((surface::DUCK * self.view.zoom).max(12.0) * 1.8);
+        Rect::from_center_size(self.view.to_screen(duck), size)
+            .contains(p)
+            .then_some(duck)
+    }
+
+    fn toggle_duck(&mut self) {
+        let corner = self.board.area.max - Vec2::splat(surface::DUCK * 1.6);
+        self.board.duck = match self.board.duck {
+            Some(_) => None,
+            None => Some(corner),
+        };
+    }
+
+    /// Squashes the duck while it is held, and lets it bounce back.
+    fn squeeze_duck(&mut self, ui: &Ui, response: &egui::Response) {
+        let (origin, time, dt) = ui.input(|i| {
+            let origin = i
+                .pointer
+                .press_origin()
+                .filter(|_| i.pointer.primary_down());
+            (origin, i.time, i.stable_dt)
+        });
+        let pressed = matches!(self.drag, Drag::None)
+            && matches!(self.tool, Tool::Select | Tool::Area)
+            && response.is_pointer_button_down_on()
+            && origin.is_some_and(|p| self.duck_at(p).is_some());
+        let held = pressed || matches!(self.drag, Drag::Duck { .. });
+        if held && self.squeeze.amount < 0.3 && self.squeaked.is_none_or(|t| time - t > 0.3) {
+            self.squeaked = Some(time);
+        }
+        if self.squeaked.is_some_and(|t| time - t > SQUEAK_TIME) && !held {
+            self.squeaked = None;
+        }
+        let moving = self.squeeze.update(held, dt);
+        if moving || self.squeaked.is_some_and(|t| time - t <= SQUEAK_TIME) {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn paint_duck(&self, painter: &egui::Painter) {
+        let Some(duck) = self.board.duck else { return };
+        let (center, zoom) = (self.view.to_screen(duck), self.view.zoom);
+        surface::paint_duck(painter, center, zoom, self.squeeze.amount, self.light());
+    }
+
+    fn paint_squeak(&self, ui: &Ui, painter: &egui::Painter) {
+        let (Some(duck), Some(start)) = (self.board.duck, self.squeaked) else {
+            return;
+        };
+        let t = ((ui.input(|i| i.time) - start) / SQUEAK_TIME) as f32;
+        if t >= 1.0 {
+            return;
+        }
+        let zoom = self.view.zoom;
+        let p = self.view.to_screen(duck) + vec2(20.0, -58.0 - 34.0 * t) * zoom;
+        let font = FontId::proportional((24.0 * zoom).max(12.0));
+        let fade = 1.0 - t * t;
+        let shade = Color32::from_black_alpha(170).gamma_multiply(fade);
+        let color = Color32::from_rgb(255, 226, 90).gamma_multiply(fade);
+        let below = p + Vec2::splat(1.5);
+        painter.text(below, Align2::CENTER_CENTER, "Squeak!", font.clone(), shade);
+        painter.text(p, Align2::CENTER_CENTER, "Squeak!", font, color);
+    }
+
     fn toggle_lamp(&mut self) {
         let area = self.board.area;
         self.board.lamp = match self.board.lamp {
@@ -1559,6 +1649,7 @@ impl App {
             let primary = response.drag_started_by(PointerButton::Primary);
             self.drag = self.begin_drag(origin, primary, modifiers, hidden);
         }
+        self.squeeze_duck(ui, response);
         if response.dragged()
             && let Some(p) = pointer
         {
@@ -1582,6 +1673,7 @@ impl App {
                         card.size = resized(&card.content, *size, world - *start);
                     }
                 }
+                Drag::Duck { offset } => self.board.duck = Some(world + *offset),
                 Drag::Lamp { offset } => {
                     if let Some(lamp) = &mut self.board.lamp {
                         lamp.pos = world + *offset;
@@ -1622,8 +1714,8 @@ impl App {
 
         if drawing {
             // Clicks were handled by the pen or eraser.
-        } else if pointer.is_some_and(|p| self.lamp_at(p).is_some()) {
-            // The lamp is only for dragging.
+        } else if pointer.is_some_and(|p| self.lamp_at(p).or(self.duck_at(p)).is_some()) {
+            // The lamp is only for dragging, and `squeeze_duck` looks after the duck.
         } else if let Some(p) = pointer
             && let Some(item) = self.tray_item_at(p)
         {
@@ -1698,10 +1790,12 @@ impl App {
                 .and_then(|id| self.board.card(id))
                 .is_some_and(|c| self.resize_handle(c).contains(p));
             let icon = match &self.drag {
-                Drag::Pan | Drag::Move { .. } | Drag::Lamp { .. } => CursorIcon::Grabbing,
+                Drag::Pan | Drag::Move { .. } | Drag::Lamp { .. } | Drag::Duck { .. } => {
+                    CursorIcon::Grabbing
+                }
                 Drag::None
                     if matches!(self.tool, Tool::Select | Tool::Area)
-                        && self.lamp_at(p).is_some() =>
+                        && self.lamp_at(p).or(self.duck_at(p)).is_some() =>
                 {
                     CursorIcon::Grab
                 }
@@ -1745,6 +1839,11 @@ impl App {
         if let Some(lamp) = self.lamp_at(origin) {
             return Drag::Lamp {
                 offset: lamp - start,
+            };
+        }
+        if let Some(duck) = self.duck_at(origin) {
+            return Drag::Duck {
+                offset: duck - start,
             };
         }
         if self.tool == Tool::Area {
@@ -1908,7 +2007,10 @@ impl App {
             Drag::Frame { sides, .. } => Some(sides),
             Drag::None if self.tool == Tool::Select => pointer
                 .filter(|p| self.canvas.contains(*p) && self.card_at(*p, hidden).is_none())
-                .filter(|p| self.tray_item_at(*p).is_none() && self.lamp_at(*p).is_none())
+                .filter(|p| {
+                    self.tray_item_at(*p).is_none()
+                        && self.lamp_at(*p).or(self.duck_at(*p)).is_none()
+                })
                 .and_then(|p| self.frame_at(p)),
             _ => None,
         };
@@ -2040,11 +2142,13 @@ impl App {
                 surface::paint_pin(painter, pin, self.pin_radius(), light);
             }
         }
+        self.paint_duck(painter);
         if let Some(Lamp { pos, color, .. }) = self.board.lamp {
             let pos = self.view.to_screen(pos);
             surface::paint_lamplight(painter, self.canvas, pos, zoom, color, area);
             surface::paint_lamp(painter, pos, area, zoom, color);
         }
+        self.paint_squeak(ui, painter);
 
         if let Some(bounds) = self.selection_bounds() {
             let r = self.view.rect(bounds).expand(8.0);

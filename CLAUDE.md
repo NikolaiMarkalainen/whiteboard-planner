@@ -19,7 +19,7 @@ cargo run -- export <file.board> <output folder>
   changing `self.board` is enough to get an undo step.
 - `src/color_wheel.rs`: the one colour picker. Use it for anything with a colour.
 - `src/surface.rs`: board textures, frame, paper, pins, thread and shadows.
-- `src/physics.rs`: how strings swing. Visual only; never saved or undone.
+- `src/physics.rs`: how strings swing and the duck squashes. Visual only; never saved or undone.
 - `src/export.rs`: Markdown export.
 - `src/photo.rs`: image decoding, clipboard images, copied file paths.
 - `src/app_tests.rs`: drives the real UI with simulated input, without a window.
