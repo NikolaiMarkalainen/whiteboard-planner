@@ -698,9 +698,21 @@ pub fn light_on_duck(center: Pos2, light: Light) -> Vec3 {
     Vec3(round(towards.x * 0.85), round(-towards.y * 0.85), 0.75)
 }
 
-/// The duck's shadow, and the picture of it made by `duck::render`. `breath` makes it a
-/// little taller, from its feet up.
-pub fn paint_duck(
+/// The square that a picture made by `duck::render` fills. `breath` makes it a little
+/// taller, from its feet up.
+fn duck_rect(center: Pos2, zoom: f32, breath: f32) -> Rect {
+    let mut rect = Rect::from_center_size(center, Vec2::splat(2.0 * EXTENT * DUCK * zoom));
+    rect.min.y -= breath * rect.height();
+    rect
+}
+
+const WHOLE_PICTURE: Rect = Rect {
+    min: Pos2::ZERO,
+    max: Pos2::new(1.0, 1.0),
+};
+
+/// The duck's own outline in black, blurred by spreading copies of it around.
+pub fn paint_duck_shadow(
     painter: &Painter,
     center: Pos2,
     zoom: f32,
@@ -708,18 +720,39 @@ pub fn paint_duck(
     breath: f32,
     duck: TextureId,
 ) {
-    let unit = DUCK * zoom;
-    let mut rect = Rect::from_center_size(center, Vec2::splat(2.0 * EXTENT * unit));
-    rect.min.y -= breath * rect.height();
-    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    // Its own outline in black, blurred by spreading copies of it around.
+    const COPIES: usize = 48;
+    let rect = duck_rect(center, zoom, breath);
     let shadow = light.cast(center, 0.08, vec2(11.0, 13.0) * zoom);
-    for i in 0..16 {
-        let spread = Vec2::angled(i as f32 * 2.4) * (i as f32 / 16.0).sqrt() * 13.0 * zoom;
-        let faint = Color32::from_black_alpha(17);
-        painter.image(duck, rect.translate(shadow + spread), uv, faint);
+    for i in 0..COPIES {
+        let out = ((i as f32 + 0.5) / COPIES as f32).sqrt();
+        let spread = Vec2::angled(i as f32 * 2.4) * out * 15.0 * zoom;
+        let faint = Color32::from_black_alpha(6);
+        painter.image(duck, rect.translate(shadow + spread), WHOLE_PICTURE, faint);
     }
-    painter.image(duck, rect, uv, Color32::WHITE);
+}
+
+/// `lamp` is where the lamp hangs and its colour. It tints the duck itself, because
+/// `paint_lamplight` on top would turn it muddy.
+pub fn paint_duck(
+    painter: &Painter,
+    center: Pos2,
+    zoom: f32,
+    lamp: Option<(Pos2, Color32)>,
+    breath: f32,
+    duck: TextureId,
+) {
+    let tint = lamp.map_or(Color32::WHITE, |(lamp, color)| {
+        let hsv = Hsv::from(color);
+        let away = (center.distance(lamp) / (1500.0 * zoom)).min(1.0);
+        let level = (0.75 + 0.25 * hsv.v) * (1.0 - 0.3 * away);
+        let tinted = Hsv {
+            s: hsv.s * 0.45,
+            v: level,
+            ..hsv
+        };
+        tinted.color()
+    });
+    painter.image(duck, duck_rect(center, zoom, breath), WHOLE_PICTURE, tint);
 }
 
 /// How far the lampshade reaches around the bulb, in board units.

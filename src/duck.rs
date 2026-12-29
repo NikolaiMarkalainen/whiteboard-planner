@@ -9,7 +9,7 @@ pub const EXTENT: f32 = 1.4;
 /// The lowest point of the duck.
 const FLOOR: f32 = -0.73;
 /// Seen from slightly above, in radians.
-const TILT: f32 = 0.14;
+const TILT: f32 = 0.2;
 
 /// x points right, y up and z towards the user.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,8 +71,10 @@ impl Pose {
 
 /// Blends two shapes into one, rounding the seam over about `k`.
 fn blend(a: f32, b: f32, k: f32) -> f32 {
+    // Cubic, because a simpler curve leaves a visible line where the blend begins.
+    let k = k * 1.5;
     let h = (k - (a - b).abs()).max(0.0) / k;
-    a.min(b) - h * h * k * 0.25
+    a.min(b) - h * h * h * k / 6.0
 }
 
 fn length(v: Vec3) -> f32 {
@@ -83,15 +85,9 @@ fn length(v: Vec3) -> f32 {
 fn ellipsoid(p: Vec3, center: Vec3, radii: Vec3) -> f32 {
     let q = (p - center).per(radii);
     let far = length(q);
-    far * (far - 1.0) / length(q.per(radii)).max(1e-6)
-}
-
-/// Distance to a rod with a different thickness at each end.
-fn rod(p: Vec3, a: Vec3, b: Vec3, thick_a: f32, thick_b: f32) -> f32 {
-    let along = b - a;
-    let t = ((p - a).dot(along) / along.dot(along)).clamp(0.0, 1.0);
-    let taper = t * t * (3.0 - 2.0 * t);
-    length(p - a - along * t) - (thick_a + (thick_b - thick_a) * taper)
+    let near = far * (far - 1.0) / length(q.per(radii)).max(1e-6);
+    // Beside a flat shape that is far too short, but a ball around it is a better guess.
+    near.max(length(p - center) - radii.0.max(radii.1).max(radii.2))
 }
 
 /// The duck before it is squashed, turned or lit, moulded in one piece like a real one.
@@ -116,28 +112,18 @@ impl Model {
     fn body(self, p: Vec3) -> f32 {
         // Left and right are the same.
         let side = Vec3(p.0.abs(), p.1, p.2);
-        let belly = ellipsoid(
-            p,
-            Vec3(0.0, -0.31, -0.03),
-            Vec3(0.66, 0.47, 0.76) + Vec3(0.04, 0.0, 0.03) * self.sleep,
-        );
+        let fluffed = Vec3(0.68, 0.45, 0.76) + Vec3(0.04, 0.0, 0.03) * self.sleep;
+        let belly = ellipsoid(p, Vec3(0.0, -0.34, -0.04), fluffed);
         let up = self.head_up(p);
-        let head = ellipsoid(up, Vec3(0.0, 0.45, 0.2), Vec3(0.42, 0.43, 0.42));
+        let head = ellipsoid(up, Vec3(0.0, 0.42, 0.14), Vec3(0.5, 0.47, 0.48));
         // The tail sweeps up to a rounded point.
         let raised = Vec3(p.0, p.1 + 0.8 * (p.2 + 0.6), p.2);
         let tail = ellipsoid(raised, Vec3(0.0, -0.08, -0.6), Vec3(0.25, 0.18, 0.37)) * 0.75;
         // The back of the wing sweeps up.
         let swept = Vec3(side.0, side.1 + 0.28 * (side.2 + 0.1), side.2);
-        let wing = ellipsoid(swept, Vec3(0.55, -0.25, -0.12), Vec3(0.12, 0.17, 0.36));
-        let tuft = rod(
-            up,
-            Vec3(0.0, 0.82, 0.18),
-            Vec3(0.0, 0.885, 0.1),
-            0.09,
-            0.065,
-        );
-        let shape = blend(blend(belly, tail, 0.25), head, 0.24);
-        let shape = blend(blend(shape, wing, 0.09), tuft, 0.1);
+        let wing = ellipsoid(swept, Vec3(0.55, -0.3, -0.14), Vec3(0.13, 0.17, 0.36));
+        let shape = blend(blend(belly, tail, 0.25), head, 0.2);
+        let shape = blend(shape, wing, 0.08);
         // Cut flat underneath, with a rounded edge.
         -blend(-shape, p.1 - FLOOR, 0.12)
     }
@@ -145,16 +131,15 @@ impl Model {
     /// Distance to the bill, and whether that is the inside of the mouth.
     fn bill(self, p: Vec3) -> (f32, bool) {
         let p = self.head_up(p);
-        let gape = 0.05 * self.held - 0.022 * self.sleep;
-        let out = (p.2 - 0.6).max(0.0);
-        // The upper half arches over, the lower is a scoop, and both curl at the tip.
-        let bent = Vec3(p.0, p.1 + 0.9 * p.0 * p.0 - 1.3 * out * out, p.2);
-        let upper = ellipsoid(bent, Vec3(0.0, 0.45 + gape, 0.58), Vec3(0.31, 0.065, 0.3));
-        let bent = Vec3(p.0, p.1 - 1.0 * p.0 * p.0 + 0.5 * out * out, p.2);
-        let lower = ellipsoid(bent, Vec3(0.0, 0.265 - gape, 0.55), Vec3(0.29, 0.06, 0.25));
-        let inside = Vec3(0.23, 0.085 + gape + 0.02 * self.sleep, 0.17);
-        let mouth = ellipsoid(p, Vec3(0.0, 0.36, 0.52), inside);
-        let bill = blend(upper, lower, 0.05);
+        let gape = 0.075 * self.held;
+        // Both halves curve up at the corners, in a smile, and the tip turns up a little.
+        let out = (p.2 - 0.62).max(0.0);
+        let bent = Vec3(p.0, p.1 - 0.4 * p.0 * p.0 - 0.9 * out * out, p.2);
+        let upper = ellipsoid(bent, Vec3(0.0, 0.35 + gape, 0.6), Vec3(0.23, 0.098, 0.31));
+        let lower = ellipsoid(bent, Vec3(0.0, 0.272 - gape, 0.56), Vec3(0.18, 0.062, 0.25));
+        let inside = Vec3(0.17, 0.02 + gape, 0.2);
+        let mouth = ellipsoid(bent, Vec3(0.0, 0.3, 0.58), inside);
+        let bill = upper.min(lower);
         (mouth.min(bill), mouth < bill)
     }
 
@@ -188,17 +173,13 @@ impl Model {
     /// Colour in shadow and in light from 0 to 1, and how shiny it is.
     fn paint(self, p: Vec3) -> (Vec3, Vec3, f32) {
         let (bill, mouth) = self.bill(p);
-        // With the head tucked in, the chest reaches in between the two halves.
-        let between = Vec3(0.26, 0.09, 0.26);
-        let tucked = ellipsoid(self.head_up(p), Vec3(0.0, 0.36, 0.6), between) < 0.0;
-        let mouth = mouth || (tucked && bill > 0.004);
-        if bill < self.body(p) || (tucked && self.sleep > 0.0) {
+        if bill < self.body(p) {
             return match mouth {
                 true => (Vec3(0.24, 0.03, 0.02), Vec3(0.60, 0.13, 0.06), 0.3),
-                false => (Vec3(0.62, 0.13, 0.04), Vec3(0.98, 0.40, 0.13), 1.0),
+                false => (Vec3(0.80, 0.24, 0.02), Vec3(1.0, 0.50, 0.08), 0.8),
             };
         }
-        let yellow = (Vec3(0.70, 0.39, 0.03), Vec3(1.0, 0.83, 0.20), 0.45);
+        let yellow = (Vec3(0.93, 0.56, 0.02), Vec3(1.0, 0.86, 0.13), 0.7);
         let p = self.head_up(p);
         if p.2 < 0.25 || p.1 < 0.35 {
             return yellow;
@@ -210,11 +191,14 @@ impl Model {
             // Soft over about a hundredth, so the outline isn't jagged.
             ((1.0 - edge) * w / 0.012 + 0.5).clamp(0.0, 1.0)
         };
-        let y = 0.62 + 0.03 * self.held;
-        let white = spot(0.215, y, 0.078 * wide, 0.105 * tall);
-        let black = spot(0.21, y, 0.056 * wide, 0.08 * tall);
-        let glint = (p.0 - 0.21 * p.0.signum() + 0.014).hypot((p.1 - y - 0.025 * tall) / tall);
-        let glint = ((0.021 - glint) / 0.012 + 0.5).clamp(0.0, 1.0);
+        let y = 0.565 + 0.05 * self.held;
+        let black = spot(0.2, y, 0.066 * wide, 0.092 * tall);
+        let glint = |right: f32, up: f32, size: f32| {
+            let across = p.0 - 0.2 * p.0.signum() - right;
+            let away = across.hypot((p.1 - y - up * tall) / tall);
+            ((size - away) / 0.012 + 0.5).clamp(0.0, 1.0)
+        };
+        let glint = glint(-0.018, 0.034, 0.024).max(glint(0.02, -0.035, 0.011));
         let mix = |a: Vec3, b: Vec3, t: f32| a + (b - a) * t;
         let layer = |base: (Vec3, Vec3, f32), dark, lit, t| {
             (
@@ -223,15 +207,19 @@ impl Model {
                 base.2 + (0.9 - base.2) * t,
             )
         };
-        let paper = (Vec3(0.66, 0.64, 0.62), Vec3(1.0, 1.0, 0.98));
-        let eye = layer(yellow, paper.0, paper.1, white);
-        let eye = layer(eye, Vec3(0.01, 0.01, 0.01), Vec3(0.07, 0.06, 0.06), black);
-        let eye = layer(eye, paper.0, paper.1, glint);
+        let white = (Vec3(0.8, 0.8, 0.8), Vec3(1.0, 1.0, 1.0));
+        let eye = layer(
+            yellow,
+            Vec3(0.02, 0.01, 0.01),
+            Vec3(0.07, 0.05, 0.05),
+            black,
+        );
+        let eye = layer(eye, white.0, white.1, glint);
         if self.sleep == 0.0 {
             return eye;
         }
         // The lid comes down from above and ends in a gentle curve.
-        let across = (p.0.abs() - 0.213) / 0.085;
+        let across = (p.0.abs() - 0.2) / 0.085;
         let curve = 0.045 * across * across * self.sleep.powi(4);
         // Halfway, the outer corners droop.
         let droop = 0.13 * across * self.sleep * (1.0 - self.sleep);
@@ -289,21 +277,24 @@ impl Scene {
         let normal = self.model.normal(spot);
         let (dark, lit, shiny) = self.model.paint(spot);
         // Crevices get less light from the room.
-        let open =
-            |reach: f32| (self.model.distance(spot + normal * reach) / reach).clamp(0.0, 1.0);
+        let open = |reach: f32| {
+            let part = (self.model.distance(spot + normal * reach) / reach).clamp(0.0, 1.0);
+            part * part * (3.0 - 2.0 * part)
+        };
         let open = 0.4 + 0.6 * (open(0.06) * 0.4 + open(0.2) * 0.6);
         // Shadows are softer the further away what casts them is.
         let toward = self.light.per(self.stretch).normalized();
         let (mut t, mut sun) = (0.04f32, 1.0f32);
         for _ in 0..16 {
             let distance = self.model.distance(spot + normal * 0.01 + toward * t);
-            sun = sun.min(0.5 + 5.0 * distance / t);
+            sun = sun.min(0.5 + 3.5 * distance / t);
             t += distance.clamp(0.03, 0.25);
             if sun <= 0.0 || t > 1.6 {
                 break;
             }
         }
         let sun = sun.clamp(0.0, 1.0);
+        let sun = sun * sun * (3.0 - 2.0 * sun);
 
         let normal = normal.per(self.stretch).normalized();
         let facing = normal.dot(self.view).clamp(0.0, 1.0);
@@ -312,7 +303,7 @@ impl Scene {
         let glow = wrap * (0.45 + 0.55 * sun);
         let sky = 0.18 * (0.5 + 0.5 * normal.1);
         let color = dark + (lit - dark) * (glow + sky).min(1.0);
-        let color = color * ((0.62 + 0.38 * open) * (0.8 + 0.2 * facing.sqrt()));
+        let color = color * ((0.72 + 0.28 * open) * (0.88 + 0.12 * facing.sqrt()));
         let gloss = normal.dot((self.light + self.view).normalized()).max(0.0);
         let sheen = 0.16 * gloss.powi(9) + 0.5 * shiny * gloss.powi(70);
         let rim = 0.12 * (1.0 - facing).powi(4) * open;
@@ -398,11 +389,11 @@ mod tests {
         // Asleep, its head is lower and its eyes are shut.
         let front = |sleep| render(128, 0.0, sleep, Pose::default(), light);
         let (awake, asleep) = (front(0.0), front(1.0));
-        let whites = |image: &ColorImage| {
-            let white = |p: &&Color32| p.a() == 255 && p.b() > 170 && p.r().abs_diff(p.b()) < 40;
-            image.pixels().iter().filter(white).count()
+        let dark = |image: &ColorImage| {
+            let dark = |p: &&Color32| p.a() == 255 && p.r() < 70;
+            image.pixels().iter().filter(dark).count()
         };
-        assert!(whites(&awake) > 20 && whites(&asleep) == 0);
+        assert!(dark(&awake) > 20 && dark(&asleep) * 2 < dark(&awake));
         let top = |image: &ColorImage| image.pixels().iter().position(|p| p.a() > 0).unwrap() / 128;
         assert!(top(&asleep) > top(&awake) + 5);
 

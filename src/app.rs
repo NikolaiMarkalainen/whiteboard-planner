@@ -1604,15 +1604,21 @@ impl App {
         }
     }
 
-    fn paint_duck(&self, ui: &Ui, painter: &egui::Painter) {
-        let Some((_, picture)) = &self.duck_picture else {
+    fn paint_duck(&self, ui: &Ui, painter: &egui::Painter, shadow: bool) {
+        let (Some(duck), Some((_, picture))) = (self.duck(), &self.duck_picture) else {
             return;
         };
-        let Some(duck) = self.duck() else { return };
         let (center, zoom) = (self.view.to_screen(duck), self.view.zoom);
         let phase = ui.input(|i| i.time) / BREATH * std::f64::consts::TAU;
         let breath = 0.012 * (1.0 - phase.cos() as f32) * self.sleep;
-        surface::paint_duck(painter, center, zoom, self.light(), breath, picture.id());
+        let picture = picture.id();
+        if shadow {
+            surface::paint_duck_shadow(painter, center, zoom, self.light(), breath, picture);
+        } else {
+            let lamp = self.board.lamp;
+            let lamp = lamp.map(|l| (self.view.to_screen(l.pos), l.color));
+            surface::paint_duck(painter, center, zoom, lamp, breath, picture);
+        }
     }
 
     fn paint_squeak(&self, ui: &Ui, painter: &egui::Painter) {
@@ -2322,10 +2328,16 @@ impl App {
                 surface::paint_pin(painter, pin, self.pin_radius(), light);
             }
         }
-        self.paint_duck(ui, painter);
-        if let Some(Lamp { pos, color, .. }) = self.board.lamp {
-            let pos = self.view.to_screen(pos);
+        self.paint_duck(ui, painter, true);
+        let lamp = self
+            .board
+            .lamp
+            .map(|l| (self.view.to_screen(l.pos), l.color));
+        if let Some((pos, color)) = lamp {
             surface::paint_lamplight(painter, self.canvas, pos, zoom, color, area);
+        }
+        self.paint_duck(ui, painter, false);
+        if let Some((pos, color)) = lamp {
             surface::paint_lamp(painter, pos, area, zoom, color);
         }
         self.paint_squeak(ui, painter);
