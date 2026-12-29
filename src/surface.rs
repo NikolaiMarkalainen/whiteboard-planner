@@ -8,6 +8,7 @@ use eframe::egui::{
 };
 
 use crate::board::Material;
+use crate::color_wheel::Hsv;
 
 /// Texture size in pixels, and how much board it covers at 100% zoom.
 const SIDE: usize = 512;
@@ -17,6 +18,30 @@ const RESIDUE_TILE: f32 = 1150.0;
 pub const FRAME: f32 = 22.0;
 /// Height of the glued strip of a sticky note in board units.
 const NOTE_STRIP: f32 = 24.0;
+
+/// What lights the board: a lamp at a screen position, or plain daylight from the
+/// top left.
+#[derive(Clone, Copy)]
+pub struct Light {
+    pub lamp: Option<Pos2>,
+    /// Length of lamp shadows; 1 is normal.
+    pub shadows: f32,
+}
+
+impl Light {
+    /// Where the shadow of a point falls, relative to it. Lamp shadows point away from
+    /// the lamp and grow with distance; `height` is how far off the board the point is.
+    fn cast(self, p: Pos2, height: f32, daylight: Vec2) -> Vec2 {
+        self.lamp
+            .map_or(daylight, |lamp| (p - lamp) * height * self.shadows)
+    }
+
+    /// Direction towards the light.
+    fn from(self, p: Pos2) -> Vec2 {
+        let away = self.lamp.map_or(vec2(0.66, 0.75), |lamp| p - lamp);
+        -away.normalized()
+    }
+}
 
 #[derive(Default)]
 pub struct Surface {
@@ -39,6 +64,7 @@ impl Surface {
         (pan, zoom): (Vec2, f32),
         (color, material): (Color32, Material),
         ripple: Option<&dyn Fn(Pos2) -> Vec2>,
+        light: Light,
     ) {
         if self
             .board
@@ -128,10 +154,15 @@ impl Surface {
             });
             let uv = uv_rect(rect, pan, RESIDUE_TILE * zoom);
             painter.image(residue.id(), rect, uv, Color32::WHITE);
-            paint_reflection(
-                &painter.with_clip_rect(rect.intersect(painter.clip_rect())),
-                area,
-            );
+            if light.lamp.is_none() {
+                paint_reflection(
+                    &painter.with_clip_rect(rect.intersect(painter.clip_rect())),
+                    area,
+                );
+            }
+        }
+        if light.lamp.is_some() {
+            return; // The lamp does its own shading, over everything on the board.
         }
         // Lit from one corner.
         let glow = Color32::from_white_alpha(18);
@@ -150,12 +181,20 @@ impl Surface {
 }
 
 /// A sticky note: glued along the top, with the bottom corners curling off the board.
-pub fn paint_note(painter: &Painter, rect: Rect, color: Color32, zoom: f32, lifted: bool) {
+pub fn paint_note(
+    painter: &Painter,
+    rect: Rect,
+    color: Color32,
+    zoom: f32,
+    lifted: bool,
+    light: Light,
+) {
     paint_shadow(
         painter,
         rect.with_max_y(rect.max.y - 6.0 * zoom),
         zoom,
         lifted,
+        light,
     );
     // The shadow deepens under the curl, mostly at the right.
     let size = |v: f32| (v * zoom).clamp(1.0, 100.0);
@@ -163,12 +202,14 @@ pub fn paint_note(painter: &Painter, rect: Rect, color: Color32, zoom: f32, lift
         pos2(rect.min.x + 10.0 * zoom, rect.max.y - 30.0 * zoom),
         pos2(rect.max.x - 5.0 * zoom, rect.max.y - 3.0 * zoom),
     );
+    let offset = light.cast(under.center(), 0.035, vec2(3.0, 6.0) * zoom);
     let shadow = egui::Shadow {
-        offset: [size(3.0) as i8, size(6.0) as i8],
+        offset: [0, 0],
         blur: size(9.0) as u8,
         spread: 0,
         color: Color32::from_black_alpha(80),
     };
+    let under = under.translate(offset);
     painter.add(shadow.as_shape(under, 0.0));
 
     let shade = |amount: f32| match amount > 0.0 {
@@ -220,8 +261,8 @@ pub fn paint_note(painter: &Painter, rect: Rect, color: Color32, zoom: f32, lift
 }
 
 /// The white card around a photo.
-pub fn paint_photo_card(painter: &Painter, rect: Rect, zoom: f32, lifted: bool) {
-    paint_shadow(painter, rect, zoom, lifted);
+pub fn paint_photo_card(painter: &Painter, rect: Rect, zoom: f32, lifted: bool, light: Light) {
+    paint_shadow(painter, rect, zoom, lifted, light);
     let radius = 2.5 * zoom;
     painter.rect_filled(rect, radius, Color32::from_rgb(253, 253, 251));
     let edge = Stroke::new(1.0, Color32::from_black_alpha(28));
@@ -340,6 +381,7 @@ pub fn paint_tray(
     material: Material,
     zoom: f32,
     at: &dyn Fn(Rect) -> Rect,
+    light: Light,
 ) {
     let items = tray_items(area, material);
     let Some(span) = items.iter().map(|(r, _)| *r).reduce(|a, b| a.union(b)) else {
@@ -352,8 +394,8 @@ pub fn paint_tray(
         pos2(span.max.x + 34.0, top + TRAY),
     );
     let back = Rect::from_min_max(pos2(ledge.min.x, top - 4.0), pos2(ledge.max.x, ledge.min.y));
-    paint_shadow(painter, at(ledge), zoom * 1.5, false);
-    let (dark, mid, light) = (
+    paint_shadow(painter, at(ledge), zoom * 1.5, false, light);
+    let (dark, mid, bright) = (
         base.lerp_to_gamma(Color32::BLACK, 0.4),
         base.lerp_to_gamma(Color32::BLACK, 0.12),
         base.lerp_to_gamma(Color32::WHITE, 0.4),
@@ -400,7 +442,7 @@ pub fn paint_tray(
     let ledge = at(ledge);
     painter.rect_filled(ledge, 3.0 * zoom, mid);
     let lip = Rect::from_min_max(ledge.min, pos2(ledge.max.x, ledge.min.y + 4.0 * zoom));
-    painter.rect_filled(lip, 2.0 * zoom, light);
+    painter.rect_filled(lip, 2.0 * zoom, bright);
     let under = Rect::from_min_max(pos2(ledge.min.x, ledge.max.y - 5.0 * zoom), ledge.max);
     painter.rect_filled(under, 2.0 * zoom, dark);
 }
@@ -420,6 +462,7 @@ impl Surface {
         view: Rect,
         area: Rect,
         (pan, zoom): (Vec2, f32),
+        light: Light,
     ) {
         let wall = self.wall.get_or_insert_with(|| {
             let plaster = shades(Material::Felt)
@@ -456,13 +499,14 @@ impl Surface {
             area.expand(FRAME * zoom),
             zoom.max(0.4) * 1.6,
             true,
+            light,
         );
     }
 }
 
 /// A frame around the board, casting a shadow onto it: aluminium for a smooth
 /// whiteboard, wood for the rest.
-pub fn paint_frame(painter: &Painter, inner: Rect, zoom: f32, material: Material) {
+pub fn paint_frame(painter: &Painter, inner: Rect, zoom: f32, material: Material, light: Light) {
     let frame = FRAME * zoom;
     let rect = inner.expand(frame);
     let base = frame_color(material);
@@ -483,11 +527,18 @@ pub fn paint_frame(painter: &Painter, inner: Rect, zoom: f32, material: Material
     };
     let dark = |a| [Color32::from_black_alpha(a), Color32::TRANSPARENT];
     // The top and left sides block the light, so their shadows are deeper.
-    ring(
-        inner,
-        inner.shrink(20.0 * zoom),
-        [dark(120), dark(40), dark(40), dark(120)],
-    );
+    // Under a lamp, only sides standing between it and the board do.
+    let depth = |blocks: bool| dark(if blocks { 130 } else { 22 });
+    let shadows = match light.lamp {
+        None => [dark(120), dark(40), dark(40), dark(120)],
+        Some(l) => [
+            depth(l.y < inner.min.y),
+            depth(l.x > inner.max.x),
+            depth(l.y > inner.max.y),
+            depth(l.x < inner.min.x),
+        ],
+    };
+    ring(inner, inner.shrink(20.0 * zoom), shadows);
     let ridge = rect.shrink(frame * 0.45);
     let up = |a: f32, b: f32| [shade(a), shade(b)];
     ring(
@@ -512,71 +563,238 @@ pub fn paint_frame(painter: &Painter, inner: Rect, zoom: f32, material: Material
     );
 }
 
-fn paint_shadow(painter: &Painter, rect: Rect, zoom: f32, lifted: bool) {
-    let (drop, blur, alpha) = if lifted {
-        (13.0, 24.0, 95)
+fn paint_shadow(painter: &Painter, rect: Rect, zoom: f32, lifted: bool, light: Light) {
+    let (drop, blur, alpha, height) = if lifted {
+        (13.0, 24.0, 95, 0.075)
     } else {
-        (4.0, 10.0, 120)
+        (4.0, 10.0, 120, 0.028)
     };
-    let size = |v: f32| (v * zoom).clamp(1.0, 100.0);
-    let shadow = egui::Shadow {
-        offset: [size(drop * 0.7) as i8, size(drop) as i8],
-        blur: size(blur) as u8,
+    let mut blur = blur * zoom;
+    let shadow = match light.lamp {
+        None => rect.translate(vec2(drop * 0.7, drop) * zoom),
+        // Projected from the lamp, so it spreads out and softens with distance.
+        Some(lamp) => {
+            let height = height * light.shadows;
+            blur *= 0.7 + (rect.center().distance(lamp) / zoom / 900.0).min(1.6);
+            Rect::from_min_max(
+                rect.min + (rect.min - lamp) * height,
+                rect.max + (rect.max - lamp) * height,
+            )
+        }
+    };
+    let style = egui::Shadow {
+        offset: [0, 0],
+        blur: blur.clamp(1.0, 100.0) as u8,
         spread: 0,
         color: Color32::from_black_alpha(alpha),
     };
-    painter.add(shadow.as_shape(rect, 2.0 * zoom));
+    painter.add(style.as_shape(shadow, 2.0 * zoom));
+}
+
+/// Lamplight over everything on the board: a pool of colour that fades into the dark.
+pub fn paint_lamplight(painter: &Painter, view: Rect, lamp: Pos2, zoom: f32, light: Color32) {
+    const SPOKES: u32 = 64;
+    let hsv = Hsv::from(light);
+    let (power, vivid) = (hsv.v, hsv.s);
+    let bulb = Hsv { v: 1.0, ..hsv }
+        .color()
+        .to_array()
+        .map(|c| c as f32 / 255.0);
+    let reach = 500.0 + 600.0 * power;
+    let steps = 24;
+    let color = |t: f32| {
+        // A dim lamp leaves even the middle of its pool in half-darkness.
+        let gloom = (1.0 - power) * 0.45;
+        let dark = gloom + t * t * (3.0 - 2.0 * t) * (0.68 - gloom);
+        // Strong colours wash further over the board than white light does.
+        let wash = (1.0 - t).powf(3.0 - 1.6 * vivid) * (0.10 + 0.28 * vivid) * power;
+        let alpha = wash + dark * (1.0 - wash);
+        let channel = |c: f32| {
+            let night = 0.02 + 0.09 * c * vivid * power;
+            ((c * wash + night * dark * (1.0 - wash)) * 255.0) as u8
+        };
+        let [r, g, b, _] = bulb;
+        Color32::from_rgba_premultiplied(channel(r), channel(g), channel(b), (alpha * 255.0) as u8)
+    };
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(lamp, color(0.0));
+    // The last ring reaches past the corners of the view, however far away they are.
+    let far = corners(view)
+        .iter()
+        .map(|c| c.distance(lamp))
+        .fold(0.0, f32::max)
+        * 1.1;
+    for step in 1..=steps + 1 {
+        let t = (step as f32 / steps as f32).min(1.0);
+        let radius = if step > steps {
+            far.max(reach * zoom * 1.01)
+        } else {
+            reach * zoom * t
+        };
+        for spoke in 0..SPOKES {
+            let angle = spoke as f32 / SPOKES as f32 * std::f32::consts::TAU;
+            mesh.colored_vertex(lamp + Vec2::angled(angle) * radius, color(t));
+        }
+    }
+    for spoke in 0..SPOKES {
+        let next = (spoke + 1) % SPOKES;
+        mesh.add_triangle(0, 1 + spoke, 1 + next);
+        for ring in 0..steps {
+            let (a, b) = (1 + ring as u32 * SPOKES, 1 + (ring as u32 + 1) * SPOKES);
+            mesh.add_triangle(a + spoke, a + next, b + spoke);
+            mesh.add_triangle(a + next, b + spoke, b + next);
+        }
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
+/// Radius of the lamp's head in board units.
+pub const LAMP: f32 = 34.0;
+
+/// The lamp itself, on a jointed arm clamped to the top of the frame.
+pub fn paint_lamp(painter: &Painter, lamp: Pos2, inner: Rect, zoom: f32, light: Color32) {
+    let bulb = Hsv {
+        v: 1.0,
+        ..Hsv::from(light)
+    };
+    let power = Hsv::from(light).v;
+    let r = LAMP * zoom;
+    // Clamped to whichever side of the frame is closest.
+    let sides = [
+        (lamp.y - inner.min.y, vec2(0.0, -1.0)),
+        (inner.max.x - lamp.x, vec2(1.0, 0.0)),
+        (inner.max.y - lamp.y, vec2(0.0, 1.0)),
+        (lamp.x - inner.min.x, vec2(-1.0, 0.0)),
+    ];
+    let nearest = sides.into_iter().min_by(|a, b| a.0.total_cmp(&b.0));
+    let out = nearest.map_or(vec2(0.0, -1.0), |(_, side)| side);
+    let along = |v: f32, min: f32, max: f32| {
+        let shifted = if v + 130.0 * zoom < max - r {
+            v + 130.0 * zoom
+        } else {
+            v - 130.0 * zoom
+        };
+        shifted.clamp(min + r, (max - r).max(min + r))
+    };
+    let edge = inner.center() + out * (inner.size() / 2.0 + Vec2::splat(FRAME * zoom * 0.5));
+    let foot = if out.x == 0.0 {
+        pos2(along(lamp.x, inner.min.x, inner.max.x), edge.y)
+    } else {
+        pos2(edge.x, along(lamp.y, inner.min.y, inner.max.y))
+    };
+    let reach = lamp - foot;
+    let elbow =
+        foot + reach * 0.5 + reach.normalized().rot90() * (30.0 * zoom + reach.length() * 0.18);
+    let (dark, metal, shine) = (
+        Color32::from_rgb(24, 30, 34),
+        Color32::from_rgb(46, 66, 72),
+        Color32::from_rgb(128, 156, 160),
+    );
+    let arm = [foot, elbow, lamp];
+    let below = vec2(5.0, 9.0) * zoom;
+    for pair in arm.windows(2) {
+        let faint = Stroke::new(8.0 * zoom, Color32::from_black_alpha(50));
+        painter.line_segment([pair[0] + below, pair[1] + below], faint);
+    }
+    for pair in arm.windows(2) {
+        painter.line_segment([pair[0], pair[1]], Stroke::new(7.0 * zoom, dark));
+        painter.line_segment([pair[0], pair[1]], Stroke::new(4.5 * zoom, metal));
+        let edge = Vec2::splat(-1.0) * zoom;
+        painter.line_segment(
+            [pair[0] + edge, pair[1] + edge],
+            Stroke::new(1.2 * zoom, shine),
+        );
+    }
+    let base = Rect::from_center_size(foot, vec2(34.0, 26.0) * zoom);
+    painter.rect_filled(base, 4.0 * zoom, dark);
+    painter.rect_filled(base.shrink(2.5 * zoom), 3.0 * zoom, metal);
+    painter.circle_filled(elbow, 7.5 * zoom, dark);
+    painter.circle_filled(elbow, 4.5 * zoom, shine);
+
+    // Light spilling out around the shade.
+    for i in 0..12 {
+        let t = i as f32 / 11.0;
+        let glow = bulb.color().gamma_multiply(0.07 * (0.3 + 0.7 * power));
+        painter.circle_filled(lamp, r * (2.1 - 1.0 * t), glow);
+    }
+    painter.circle_filled(
+        lamp,
+        r * 1.07,
+        Hsv {
+            s: bulb.s * 0.6,
+            ..bulb
+        }
+        .color(),
+    );
+    for i in 0..14 {
+        let t = i as f32 / 13.0;
+        let offset = vec2(-0.26, -0.3) * r * t;
+        painter.circle_filled(
+            lamp + offset,
+            r * (1.0 - 0.86 * t),
+            dark.lerp_to_gamma(shine, t * t),
+        );
+    }
+    painter.circle_stroke(lamp, r * 0.99, Stroke::new(1.5 * zoom, dark));
 }
 
 /// A round plastic pin head.
-pub fn paint_pin(painter: &Painter, center: Pos2, r: f32) {
+pub fn paint_pin(painter: &Painter, center: Pos2, r: f32, light: Light) {
+    let shadow = light.cast(center, 0.035, vec2(0.45, 0.7) * r);
+    if light.lamp.is_some() {
+        // The stalk stretches the shadow out from under the head.
+        for i in 0..6 {
+            let p = center + shadow * (i as f32 / 5.0);
+            painter.circle_filled(p, r * 0.8, Color32::from_black_alpha(28));
+        }
+    }
+    let towards = light.from(center);
     for (size, alpha) in [(1.25, 35), (1.0, 60), (0.75, 60)] {
-        painter.circle_filled(
-            center + vec2(0.45, 0.7) * r,
-            r * size,
-            Color32::from_black_alpha(alpha),
-        );
+        painter.circle_filled(center + shadow, r * size, Color32::from_black_alpha(alpha));
     }
     // Discs shrinking towards the light make it look like a ball.
-    let (dark, light) = (
+    let (dark, bright) = (
         Color32::from_rgb(120, 10, 18),
         Color32::from_rgb(245, 72, 70),
     );
     for i in 0..8 {
         let t = i as f32 / 7.0;
-        let offset = vec2(-0.32, -0.36) * r * t;
+        let offset = towards * 0.48 * r * t;
         painter.circle_filled(
             center + offset,
             r * (1.0 - 0.8 * t),
-            dark.lerp_to_gamma(light, t),
+            dark.lerp_to_gamma(bright, t),
         );
     }
     painter.circle_filled(
-        center + vec2(-0.38, -0.42) * r,
+        center + towards * 0.56 * r,
         r * 0.17,
         Color32::from_white_alpha(220),
     );
 }
 
 /// Twisted thread with a shadow under it.
-pub fn paint_thread(painter: &Painter, points: Vec<Pos2>, color: Color32, width: f32) {
+pub fn paint_thread(
+    painter: &Painter,
+    points: Vec<Pos2>,
+    color: Color32,
+    width: f32,
+    light: Light,
+) {
     let shifted = |by: Vec2| points.iter().map(|p| *p + by).collect::<Vec<_>>();
-    let shadow = vec2(1.4, 2.2) * width;
-    painter.line(
-        shifted(shadow),
-        Stroke::new(width * 1.8, Color32::from_black_alpha(30)),
-    );
-    painter.line(
-        shifted(shadow),
-        Stroke::new(width, Color32::from_black_alpha(65)),
-    );
+    let shadow: Vec<Pos2> = points
+        .iter()
+        .map(|p| *p + light.cast(*p, 0.03, vec2(1.4, 2.2) * width))
+        .collect();
+    let soft = Stroke::new(width * 1.8, Color32::from_black_alpha(30));
+    painter.line(shadow.clone(), soft);
+    painter.line(shadow, Stroke::new(width, Color32::from_black_alpha(65)));
     painter.line(
         points.clone(),
         Stroke::new(width, color.lerp_to_gamma(Color32::BLACK, 0.3)),
     );
-    let light = shifted(vec2(-0.12, -0.18) * width);
     painter.line(
-        light,
+        shifted(vec2(-0.12, -0.18) * width),
         Stroke::new(width * 0.55, color.lerp_to_gamma(Color32::WHITE, 0.12)),
     );
     if width < 2.0 {

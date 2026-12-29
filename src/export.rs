@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{Color32, ColorImage, Pos2, Rect};
 
-use crate::board::{Board, Card, CardId, Content, Error};
+use crate::board::{Board, Card, CardId, Content, Error, NOTE_COLORS};
 use crate::photo;
 
 const COLOR_NAMES: [&str; 10] = [
@@ -166,9 +166,10 @@ fn markdown(board: &Board, name: &str, images: &[(CardId, String)]) -> String {
             .map(|l| l.to)
             .collect();
         let kind = match &card.content {
-            Content::Note { color } => {
-                format!("{} note", COLOR_NAMES[*color as usize % COLOR_NAMES.len()])
-            }
+            Content::Note { color } => match NOTE_COLORS.iter().position(|c| c == color) {
+                Some(i) => format!("{} note", COLOR_NAMES[i]),
+                None => format!("#{:02x}{:02x}{:02x} note", color.r(), color.g(), color.b()),
+            },
             Content::Image(_) => "image".into(),
             Content::Text { .. } => "plain text".into(),
         };
@@ -260,7 +261,9 @@ mod tests {
             size: vec2(200.0, 130.0),
             text: text.into(),
             collapsed: false,
-            content: Content::Note { color: 2 },
+            content: Content::Note {
+                color: NOTE_COLORS[2],
+            },
         }
     }
 

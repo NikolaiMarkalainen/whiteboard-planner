@@ -2,6 +2,7 @@
 
 mod app;
 mod board;
+mod color_wheel;
 mod export;
 mod photo;
 mod physics;

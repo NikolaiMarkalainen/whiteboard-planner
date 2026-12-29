@@ -13,17 +13,33 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 /// Marks a SQLite file as one of ours ("WBPL").
 const APPLICATION_ID: i32 = 0x5742_504C;
 /// 1: cards and strings. 2: adds board colour and texture, ink, and text boxes.
-/// 3: adds images attached to notes.
-const FORMAT_VERSION: i32 = 3;
+/// 3: adds images attached to notes. 4: adds the lamp,
+/// and lets notes be any colour.
+const FORMAT_VERSION: i32 = 4;
 
 /// White border around a photo, and the strip under it for the caption.
 pub const PHOTO_BORDER: f32 = 8.0;
 pub const PHOTO_CAPTION: f32 = 32.0;
 
+/// The standard note colours. Files before version 4 refer to them by position, so only
+/// add to the end.
+pub const NOTE_COLORS: [Color32; 10] = [
+    Color32::from_rgb(255, 226, 92),
+    Color32::from_rgb(255, 160, 188),
+    Color32::from_rgb(132, 208, 250),
+    Color32::from_rgb(172, 228, 126),
+    Color32::from_rgb(250, 248, 240),
+    Color32::from_rgb(255, 184, 96),
+    Color32::from_rgb(255, 134, 122),
+    Color32::from_rgb(204, 172, 246),
+    Color32::from_rgb(120, 222, 208),
+    Color32::from_rgb(206, 210, 216),
+];
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     Note {
-        color: u8,
+        color: Color32,
     },
     /// The original encoded file. Shared, so undo snapshots don't copy images.
     Image(Arc<Vec<u8>>),
@@ -185,6 +201,17 @@ pub struct Board {
     pub cards: Vec<Card>,
     pub links: Vec<Link>,
     pub ink: Vec<Ink>,
+    /// Only if it is switched on.
+    pub lamp: Option<Lamp>,
+}
+
+/// Its brightness is how bright the colour is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lamp {
+    pub pos: Pos2,
+    pub color: Color32,
+    /// Length of the shadows it casts; 1 is normal, more is like a lamp held lower.
+    pub shadows: f32,
 }
 
 impl Default for Board {
@@ -196,6 +223,7 @@ impl Default for Board {
             cards: vec![],
             links: vec![],
             ink: vec![],
+            lamp: None,
         }
     }
 }
@@ -330,6 +358,8 @@ impl Board {
                 text TEXT NOT NULL, collapsed INTEGER NOT NULL,
                 color INTEGER NOT NULL, image BLOB, font_size REAL
             );
+            CREATE TABLE lamp (x REAL NOT NULL, y REAL NOT NULL, color INTEGER NOT NULL,
+                shadows REAL NOT NULL);
             CREATE TABLE attachments (
                 card INTEGER NOT NULL REFERENCES cards(id), position INTEGER NOT NULL,
                 image BLOB NOT NULL, PRIMARY KEY (card, position)
@@ -350,7 +380,7 @@ impl Board {
         )?;
         for (z, c) in self.cards.iter().enumerate() {
             let (color, image, font_size) = match &c.content {
-                Content::Note { color } => (*color as u32, None, None),
+                Content::Note { color } => (pack(*color), None, None),
                 Content::Image(data) => (0, Some(data.as_slice()), None),
                 Content::Text { color, size } => (pack(*color), None, Some(*size)),
             };
@@ -378,6 +408,17 @@ impl Board {
                     params![c.id, position as i64, image.as_slice()],
                 )?;
             }
+        }
+        if let Some(Lamp {
+            pos,
+            color,
+            shadows,
+        }) = self.lamp
+        {
+            tx.execute(
+                "INSERT INTO lamp VALUES (?1, ?2, ?3, ?4)",
+                params![pos.x, pos.y, pack(color), shadows],
+            )?;
         }
         for l in &self.links {
             tx.execute("INSERT INTO links VALUES (?1, ?2)", params![l.from, l.to])?;
@@ -448,7 +489,15 @@ impl Board {
                             color: unpack(r.get(7)?),
                             size,
                         },
-                        _ => Content::Note { color: r.get(7)? },
+                        _ if version >= 4 => Content::Note {
+                            color: unpack(r.get(7)?),
+                        },
+                        _ => {
+                            let index = r.get::<_, u8>(7)? as usize;
+                            Content::Note {
+                                color: NOTE_COLORS[index % NOTE_COLORS.len()],
+                            }
+                        }
                     },
                 })
             })?
@@ -467,6 +516,17 @@ impl Board {
             links,
             ..Self::default()
         };
+        if version >= 4 {
+            let mut query = db.prepare("SELECT x, y, color, shadows FROM lamp")?;
+            let mut rows = query.query([])?;
+            if let Some(r) = rows.next()? {
+                board.lamp = Some(Lamp {
+                    pos: pos2(r.get(0)?, r.get(1)?),
+                    color: unpack(r.get(2)?),
+                    shadows: r.get(3)?,
+                });
+            }
+        }
         if version >= 3 {
             let mut query =
                 db.prepare("SELECT card, image FROM attachments ORDER BY card, position")?;
@@ -534,7 +594,9 @@ mod tests {
             size: vec2(200.0, 120.0),
             text: format!("Kortti {id} äö"),
             collapsed: false,
-            content: Content::Note { color: 2 },
+            content: Content::Note {
+                color: NOTE_COLORS[2],
+            },
         }
     }
 
@@ -556,6 +618,11 @@ mod tests {
         let mut b = board(&[(1, 2), (2, 3)]);
         b.cards[3].content = Content::Image(Arc::new(vec![1, 2, 3]));
         b.cards[0].collapsed = true;
+        b.lamp = Some(Lamp {
+            pos: pos2(12.0, -34.5),
+            color: Color32::from_rgb(9, 80, 255),
+            shadows: 1.5,
+        });
         b.cards[1].attachments = vec![Arc::new(vec![9]), Arc::new(vec![8, 7])];
         b.cards[2].content = Content::Text {
             color: Color32::from_rgb(1, 2, 3),
@@ -583,6 +650,9 @@ mod tests {
         let b = board(&[(1, 2)]);
         b.save(&path).unwrap();
         let db = Connection::open(&path).unwrap();
+        db.execute_batch("DROP TABLE lamp; UPDATE cards SET color = 2; PRAGMA user_version = 3;")
+            .unwrap();
+        assert_eq!(Board::load(&path).unwrap(), b);
         db.execute_batch("DROP TABLE attachments; PRAGMA user_version = 2;")
             .unwrap();
         assert_eq!(Board::load(&path).unwrap(), b);

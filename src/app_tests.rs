@@ -251,6 +251,73 @@ fn images_attach_to_the_selected_note_and_open_large() {
 }
 
 #[test]
+fn lamp_switches_on_moves_and_undoes() {
+    let mut h = Harness::new();
+    h.key(Key::L, Modifiers::NONE);
+    let lamp = h.app.board.lamp.unwrap().pos;
+    let from = h.app.view.to_screen(lamp);
+    h.drag(from, from + vec2(120.0, 200.0));
+    let moved = h.app.board.lamp.unwrap().pos - lamp;
+    assert!((moved - vec2(120.0, 200.0)).length() < 0.1, "{moved:?}");
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.app.board.lamp.unwrap().pos, lamp);
+    h.key(Key::L, Modifiers::NONE);
+    assert_eq!(h.app.board.lamp, None);
+    assert!(h.app.board.cards.is_empty());
+}
+
+#[test]
+fn colour_wheel_picks_by_dragging_and_remembers_hue() {
+    let ctx = egui::Context::default();
+    let mut color = Color32::from_rgb(200, 200, 200);
+    let mut time = 0.0;
+    let mut frame = |color: &mut Color32, events: Vec<Event>| {
+        time += 0.1;
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0)));
+        let input = RawInput {
+            screen_rect,
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            color_wheel::show(ui, color, &[]);
+        });
+        output.textures_delta.clear();
+    };
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(&mut color, vec![]);
+    // Straight right of the middle of the wheel is pure red.
+    let red = pos2(198.0, 100.0);
+    frame(&mut color, vec![Event::PointerMoved(red)]);
+    frame(&mut color, vec![button(red, true)]);
+    frame(&mut color, vec![button(red, false)]);
+    assert!(
+        color.r() == 200 && color.g() < 5 && color.b() < 5,
+        "{color:?}"
+    );
+    // Turned down to black and up again, it is still red.
+    for x in [2.0, 198.0] {
+        let p = pos2(x, 221.0);
+        frame(&mut color, vec![Event::PointerMoved(p)]);
+        frame(&mut color, vec![button(p, true)]);
+        frame(&mut color, vec![button(p, false)]);
+        if x < 10.0 {
+            assert_eq!(color, Color32::BLACK);
+        }
+    }
+    assert!(
+        color.r() == 255 && color.g() < 5 && color.b() < 5,
+        "{color:?}"
+    );
+}
+
+#[test]
 fn zoom_keeps_the_point_under_the_cursor() {
     let mut view = View {
         pan: vec2(30.0, -20.0),
@@ -382,8 +449,12 @@ fn write_sample_board() {
     for (from, to) in [(a, b), (a, c), (a, d)] {
         h.app.board.link(from, to);
     }
-    h.app.board.card_mut(c).unwrap().content = Content::Note { color: 2 };
-    h.app.board.card_mut(b).unwrap().content = Content::Note { color: 7 };
+    h.app.board.card_mut(c).unwrap().content = Content::Note {
+        color: NOTE_COLORS[2],
+    };
+    h.app.board.card_mut(b).unwrap().content = Content::Note {
+        color: NOTE_COLORS[7],
+    };
     for tint in [
         Color32::from_rgb(230, 120, 60),
         Color32::from_rgb(60, 140, 120),

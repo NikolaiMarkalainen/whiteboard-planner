@@ -29,6 +29,7 @@ cargo run --release
 | Pick up a marker | Click one on the tray (whiteboard and chalkboard) |
 | Back to selecting | `V` or `Esc` |
 | Board colour and texture | "Board" in the toolbar |
+| Light the board with a lamp | `L`, or "Lamp" in the toolbar; drag its head to move it, and pick its colour, direction and shadow length under "Light" |
 | Expand the board | "Expand" in the toolbar, drag any side of the frame, or just put something past the edge |
 | Select several | Ctrl+click, or Shift+drag a box |
 | Delete | Select a card or string, then `Del` |

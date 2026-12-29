@@ -12,12 +12,14 @@ use eframe::egui::{
 };
 
 use crate::board::{
-    Board, Card, CardId, Content, Error, Ink, Link, Material, PHOTO_BORDER, PHOTO_CAPTION,
+    Board, Card, CardId, Content, Error, Ink, Lamp, Link, Material, NOTE_COLORS, PHOTO_BORDER,
+    PHOTO_CAPTION,
 };
+use crate::color_wheel::{self, CHALK, INK, menu, readable_on};
 use crate::export;
 use crate::photo;
 use crate::physics::{Key as RopeKey, Physics};
-use crate::surface::{self, Surface};
+use crate::surface::{self, Light, Surface};
 
 const NOTE_SIZE: Vec2 = vec2(180.0, 180.0);
 const PHOTO_WIDTH: f32 = 260.0;
@@ -30,32 +32,32 @@ const UNDO_LIMIT: usize = 200;
 
 const STRING: Color32 = Color32::from_rgb(190, 24, 32);
 const SELECTED: Color32 = Color32::from_rgb(40, 120, 240);
-const INK: Color32 = Color32::from_rgb(35, 32, 28);
-/// Boards store positions in this list, so only add to the end.
-const NOTE_COLORS: [Color32; 10] = [
-    Color32::from_rgb(255, 226, 92),
-    Color32::from_rgb(255, 160, 188),
-    Color32::from_rgb(132, 208, 250),
-    Color32::from_rgb(172, 228, 126),
-    Color32::from_rgb(250, 248, 240),
-    Color32::from_rgb(255, 184, 96),
-    Color32::from_rgb(255, 134, 122),
-    Color32::from_rgb(204, 172, 246),
-    Color32::from_rgb(120, 222, 208),
-    Color32::from_rgb(206, 210, 216),
-];
 /// Thumbnails of images attached to a note.
 const THUMB: f32 = 46.0;
 const THUMB_GAP: f32 = 7.0;
-const PEN_COLORS: [Color32; 8] = [
+const LIGHT_COLORS: [Color32; 10] = [
+    Color32::from_rgb(255, 214, 150),
+    Color32::from_rgb(255, 172, 84),
+    Color32::from_rgb(255, 244, 226),
+    Color32::from_rgb(214, 232, 255),
+    Color32::from_rgb(255, 70, 60),
+    Color32::from_rgb(255, 90, 180),
+    Color32::from_rgb(170, 90, 255),
+    Color32::from_rgb(70, 110, 255),
+    Color32::from_rgb(40, 220, 210),
+    Color32::from_rgb(90, 230, 90),
+];
+const PEN_COLORS: [Color32; 10] = [
     INK,
-    Color32::from_rgb(245, 243, 236),
+    CHALK,
     Color32::from_rgb(200, 30, 36),
     Color32::from_rgb(235, 130, 30),
     Color32::from_rgb(245, 210, 60),
     Color32::from_rgb(40, 140, 70),
     Color32::from_rgb(40, 100, 210),
     Color32::from_rgb(130, 60, 170),
+    Color32::from_rgb(230, 90, 150),
+    Color32::from_rgb(120, 124, 130),
 ];
 const BOARDS: [(&str, Color32, Material); 6] = [
     ("Cork", Color32::from_rgb(186, 140, 94), Material::Cork),
@@ -131,6 +133,10 @@ enum Drag {
     Erase {
         last: Pos2,
     },
+    /// `offset` is from the pointer to the middle of the lamp.
+    Lamp {
+        offset: Vec2,
+    },
     /// Moving sides of the frame. `sides` is -1, 0 or 1 for left/right and top/bottom.
     Frame {
         sides: Vec2,
@@ -186,8 +192,10 @@ pub struct App {
     pen_width: f32,
     eraser_width: f32,
     text_size: f32,
-    /// Colour for new notes, as an index into `NOTE_COLORS`.
-    note_color: u8,
+    /// Colour for new notes.
+    note_color: Color32,
+    /// Colour the lamp gets when it is switched on.
+    lamp_color: Color32,
     /// The image opened large: its card, and which attachment (`None` is the photo itself).
     viewer: Option<(CardId, Option<usize>)>,
 
@@ -229,7 +237,8 @@ impl Default for App {
             pen_width: 4.0,
             eraser_width: 30.0,
             text_size: 26.0,
-            note_color: 0,
+            note_color: NOTE_COLORS[0],
+            lamp_color: LIGHT_COLORS[0],
             viewer: None,
             textures: Textures::default(),
             dialog: None,
@@ -268,6 +277,7 @@ impl App {
             eraser_width: self.eraser_width,
             text_size: self.text_size,
             note_color: self.note_color,
+            lamp_color: self.lamp_color,
             title: std::mem::take(&mut self.title),
             ..Self::default()
         };
@@ -650,6 +660,10 @@ impl App {
         if !surface::tray_items(self.board.area, self.board.material).is_empty() {
             bounds.max.y += surface::TRAY;
         }
+        if let Some(lamp) = self.board.lamp {
+            let head = Vec2::splat(surface::LAMP * 2.4);
+            bounds = bounds.union(Rect::from_center_size(lamp.pos, head));
+        }
         let scale = self.canvas.shrink(14.0).size() / bounds.size();
         self.view.zoom = scale.min_elem().clamp(*ZOOM_RANGE.start(), 1.5);
         self.view.pan = self.canvas.center().to_vec2() - bounds.center().to_vec2() * self.view.zoom;
@@ -771,6 +785,8 @@ impl App {
             self.tool = Tool::Text;
         } else if pressed(Modifiers::NONE, Key::E) {
             self.tool = Tool::Eraser;
+        } else if pressed(Modifiers::NONE, Key::L) {
+            self.toggle_lamp();
         } else if pressed(Modifiers::NONE, Key::F) {
             self.fit_requested = true;
         } else if pressed(Modifiers::NONE, Key::N) {
@@ -848,6 +864,16 @@ impl App {
             self.board.area = self.board.area.expand2(vec2(400.0, 250.0));
             self.fit_requested = true;
         }
+        let mut lit = self.board.lamp.is_some();
+        let hint = "Light the board with a lamp you can drag around (L)";
+        if ui
+            .toggle_value(&mut lit, "Lamp")
+            .on_hover_text(hint)
+            .clicked()
+        {
+            self.toggle_lamp();
+        }
+        self.lamp_menu(ui);
         ui.separator();
         for (tool, name, hint) in [
             (Tool::Select, "Select", "Move and connect cards (V)"),
@@ -912,6 +938,51 @@ impl App {
         }
     }
 
+    /// Colour, direction and shadows of the lamp, while it is on.
+    fn lamp_menu(&mut self, ui: &mut Ui) {
+        let area = self.board.area;
+        let Some(lamp) = &mut self.board.lamp else {
+            return;
+        };
+        let label = egui::RichText::new("Light").color(readable_on(lamp.color));
+        let mut placed = false;
+        menu(ui, Button::new(label).fill(lamp.color), |ui| {
+            if color_wheel::show(ui, &mut lamp.color, &LIGHT_COLORS) {
+                self.lamp_color = lamp.color;
+            }
+            ui.separator();
+            ui.label("Shine from");
+            let rows = [
+                ["Top left", "Top", "Top right"],
+                ["Left", "Middle", "Right"],
+                ["Bottom left", "Bottom", "Bottom right"],
+            ];
+            // Just outside the frame, so the light rakes across the whole board.
+            let around = area.expand(75.0);
+            egui::Grid::new("directions")
+                .spacing(Vec2::splat(4.0))
+                .show(ui, |ui| {
+                    for (y, row) in rows.into_iter().enumerate() {
+                        for (x, name) in row.into_iter().enumerate() {
+                            let part = vec2(x as f32, y as f32) / 2.0;
+                            let pos = around.min + part * around.size();
+                            let button = Button::new(egui::RichText::new(name).size(11.0))
+                                .selected(lamp.pos.distance(pos) < 1.0)
+                                .min_size(vec2(64.0, 26.0));
+                            if ui.add(button).clicked() {
+                                lamp.pos = pos;
+                                placed = true;
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+            ui.label("Shadow length");
+            ui.add(egui::Slider::new(&mut lamp.shadows, 0.3..=4.0).show_value(false));
+        });
+        self.fit_requested |= placed;
+    }
+
     /// Colour of the selected notes, and of new ones.
     fn note_color_menu(&mut self, ui: &mut Ui) {
         let is_selected = |c: &Card| self.selection.contains(&c.id);
@@ -920,24 +991,10 @@ impl App {
             Content::Note { color } => Some(color),
             _ => None,
         });
-        let current = selected.last().unwrap_or(self.note_color);
-        let fill = NOTE_COLORS[current as usize % NOTE_COLORS.len()];
-        let label = egui::RichText::new("Note colour").color(INK);
-        let mut picked = None;
-        menu(ui, Button::new(label).fill(fill), |ui| {
-            egui::Grid::new("note-colors").show(ui, |ui| {
-                for (i, color) in NOTE_COLORS.into_iter().enumerate() {
-                    let button = Button::new("").fill(color).min_size(Vec2::splat(32.0));
-                    if ui.add(button).clicked() {
-                        picked = Some(i as u8);
-                    }
-                    if i % 5 == 4 {
-                        ui.end_row();
-                    }
-                }
-            });
-        });
-        let Some(picked) = picked else { return };
+        let mut picked = selected.last().unwrap_or(self.note_color);
+        if !color_wheel::button(ui, "Note colour", &mut picked, &NOTE_COLORS) {
+            return;
+        }
         self.note_color = picked;
         for card in &mut self.board.cards {
             if self.selection.contains(&card.id)
@@ -1051,7 +1108,11 @@ impl App {
                     );
                 }
             });
-            color_picker(ui, &mut self.board.color);
+            color_wheel::show(
+                ui,
+                &mut self.board.color,
+                &BOARDS.map(|(_, color, _)| color),
+            );
         });
     }
 
@@ -1076,17 +1137,7 @@ impl App {
         let before = (color, size);
 
         if restyle || matches!(self.tool, Tool::Pen | Tool::Text) {
-            let label = egui::RichText::new("Colour").color(readable_on(color));
-            menu(ui, Button::new(label).fill(color), |ui| {
-                ui.horizontal(|ui| {
-                    for preset in PEN_COLORS {
-                        if ui.add(swatch(preset)).clicked() {
-                            color = preset;
-                        }
-                    }
-                });
-                color_picker(ui, &mut color);
-            });
+            color_wheel::button(ui, "Colour", &mut color, &PEN_COLORS);
         }
         match self.tool {
             Tool::Pen => {
@@ -1260,6 +1311,32 @@ impl App {
         ))
     }
 
+    /// The middle of the lamp, if the pointer is on its head.
+    fn lamp_at(&self, p: Pos2) -> Option<Pos2> {
+        let reach = (surface::LAMP * self.view.zoom).max(12.0);
+        let lamp = self.board.lamp?.pos;
+        (self.view.to_screen(lamp).distance(p) <= reach).then_some(lamp)
+    }
+
+    fn toggle_lamp(&mut self) {
+        let area = self.board.area;
+        self.board.lamp = match self.board.lamp {
+            Some(_) => None,
+            None => Some(Lamp {
+                pos: pos2(area.min.x + area.width() * 0.42, area.min.y + 70.0),
+                color: self.lamp_color,
+                shadows: 1.0,
+            }),
+        };
+    }
+
+    fn light(&self) -> Light {
+        Light {
+            lamp: self.board.lamp.map(|l| self.view.to_screen(l.pos)),
+            shadows: self.board.lamp.map_or(1.0, |l| l.shadows),
+        }
+    }
+
     /// The marker, chalk or eraser under the pointer. `Some(None)` is the eraser.
     fn tray_item_at(&self, p: Pos2) -> Option<Option<Color32>> {
         let world = self.view.to_world(p);
@@ -1424,6 +1501,11 @@ impl App {
                         card.size = resized(&card.content, *size, world - *start);
                     }
                 }
+                Drag::Lamp { offset } => {
+                    if let Some(lamp) = &mut self.board.lamp {
+                        lamp.pos = world + *offset;
+                    }
+                }
                 Drag::Frame { sides, start, area } => {
                     // The frame can't be pushed past what is on the board.
                     let keep = self.board.bounds().map(|b| b.expand(30.0));
@@ -1459,6 +1541,8 @@ impl App {
 
         if drawing {
             // Clicks were handled by the pen or eraser.
+        } else if pointer.is_some_and(|p| self.lamp_at(p).is_some()) {
+            // The lamp is only for dragging.
         } else if let Some(p) = pointer
             && let Some(item) = self.tray_item_at(p)
         {
@@ -1525,7 +1609,10 @@ impl App {
                 .and_then(|id| self.board.card(id))
                 .is_some_and(|c| self.resize_handle(c).contains(p));
             let icon = match &self.drag {
-                Drag::Pan | Drag::Move { .. } => CursorIcon::Grabbing,
+                Drag::Pan | Drag::Move { .. } | Drag::Lamp { .. } => CursorIcon::Grabbing,
+                Drag::None if self.tool == Tool::Select && self.lamp_at(p).is_some() => {
+                    CursorIcon::Grab
+                }
                 Drag::Resize { .. } => CursorIcon::ResizeNwSe,
                 Drag::String { .. } | Drag::Select { .. } => CursorIcon::Crosshair,
                 Drag::Frame { sides, .. } => resize_cursor(*sides),
@@ -1553,6 +1640,11 @@ impl App {
         let start = self.view.to_world(origin);
         if !primary {
             return Drag::Pan;
+        }
+        if let Some(lamp) = self.lamp_at(origin) {
+            return Drag::Lamp {
+                offset: lamp - start,
+            };
         }
         if let Some(from) = self.pin_at(origin, hidden) {
             return Drag::String { from };
@@ -1652,8 +1744,9 @@ impl App {
         let painter = ui.painter();
         let zoom = self.view.zoom;
         let area = self.view.rect(self.board.area);
+        let light = self.light();
         self.surface
-            .paint_wall(painter, self.canvas, area, (self.view.pan, zoom));
+            .paint_wall(painter, self.canvas, area, (self.view.pan, zoom), light);
         let ripple = |p: Pos2| self.physics.ripple_offset(self.view.to_world(p)) * zoom;
         let ripple: Option<&dyn Fn(Pos2) -> Vec2> = if self.physics.rippling() {
             Some(&ripple)
@@ -1666,14 +1759,15 @@ impl App {
             (self.view.pan, zoom),
             (self.board.color, self.board.material),
             ripple,
+            light,
         );
-        surface::paint_frame(painter, area, zoom, self.board.material);
+        surface::paint_frame(painter, area, zoom, self.board.material, light);
         let pointer = ui.input(|i| i.pointer.hover_pos());
         let grabbed = match self.drag {
             Drag::Frame { sides, .. } => Some(sides),
             Drag::None if self.tool == Tool::Select => pointer
                 .filter(|p| self.canvas.contains(*p) && self.card_at(*p, hidden).is_none())
-                .filter(|p| self.tray_item_at(*p).is_none())
+                .filter(|p| self.tray_item_at(*p).is_none() && self.lamp_at(*p).is_none())
                 .and_then(|p| self.frame_at(p)),
             _ => None,
         };
@@ -1687,6 +1781,7 @@ impl App {
             self.board.material,
             zoom,
             &to_screen,
+            light,
         );
         let moving: HashSet<CardId> = match &self.drag {
             Drag::Move { cards, .. } => cards.iter().map(|(id, _)| *id).collect(),
@@ -1704,12 +1799,11 @@ impl App {
             let text_area = self.view.rect(text_rect(card));
             match &card.content {
                 Content::Note { color } => {
-                    let fill = NOTE_COLORS[*color as usize % NOTE_COLORS.len()];
-                    surface::paint_note(painter, rect, fill, zoom, lifted);
+                    surface::paint_note(painter, rect, *color, zoom, lifted, light);
                 }
                 Content::Text { .. } => {}
                 Content::Image(data) => {
-                    surface::paint_photo_card(painter, rect, zoom, lifted);
+                    surface::paint_photo_card(painter, rect, zoom, lifted, light);
                     let area = self.view.rect(photo_rect(card));
                     let texture = self.textures.get(ui.ctx(), data);
                     match texture {
@@ -1797,8 +1891,14 @@ impl App {
         }
         for card in self.board.cards.iter().filter(|c| !hidden.contains(&c.id)) {
             if self.shows_pin(card) {
-                surface::paint_pin(painter, self.view.to_screen(card.pin()), self.pin_radius());
+                let pin = self.view.to_screen(card.pin());
+                surface::paint_pin(painter, pin, self.pin_radius(), light);
             }
+        }
+        if let Some(Lamp { pos, color, .. }) = self.board.lamp {
+            let pos = self.view.to_screen(pos);
+            surface::paint_lamplight(painter, self.canvas, pos, zoom, color);
+            surface::paint_lamp(painter, pos, area, zoom, color);
         }
 
         if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
@@ -1853,7 +1953,7 @@ impl App {
         let back = tip - along * width * 5.0;
         let side = along.rot90() * width * 2.0;
         let long_enough = points[0].distance(points[points.len() - 1]) > 40.0;
-        surface::paint_thread(painter, points, color, width);
+        surface::paint_thread(painter, points, color, width, self.light());
         if long_enough {
             let head = vec![tip, back + side, back - side];
             painter.add(Shape::convex_polygon(head, color, Stroke::NONE));
@@ -1907,44 +2007,12 @@ fn file_dialog() -> rfd::AsyncFileDialog {
     rfd::AsyncFileDialog::new()
 }
 
-/// A toolbar menu that stays open while you pick things in it.
-fn menu(ui: &mut Ui, button: Button<'_>, add: impl FnOnce(&mut Ui)) {
-    use egui::containers::menu::{MenuButton, MenuConfig};
-    let close = egui::PopupCloseBehavior::CloseOnClickOutside;
-    let config = MenuConfig::new().close_behavior(close);
-    MenuButton::from_button(button).config(config).ui(ui, add);
-}
-
-fn color_picker(ui: &mut Ui, color: &mut Color32) {
-    use egui::color_picker::{Alpha, color_picker_color32};
-    // Only take over the colour when it was really changed, to avoid rounding drift.
-    let mut picked = *color;
-    if color_picker_color32(ui, &mut picked, Alpha::Opaque) {
-        *color = picked;
-    }
-}
-
-fn swatch(color: Color32) -> Button<'static> {
-    Button::new("").fill(color).min_size(Vec2::splat(20.0))
-}
-
 fn resize_cursor(sides: Vec2) -> CursorIcon {
     match (sides.x != 0.0, sides.y != 0.0) {
         (true, true) if sides.x == sides.y => CursorIcon::ResizeNwSe,
         (true, true) => CursorIcon::ResizeNeSw,
         (true, false) => CursorIcon::ResizeHorizontal,
         _ => CursorIcon::ResizeVertical,
-    }
-}
-
-/// Dark or light, whichever stands out on `background`.
-fn readable_on(background: Color32) -> Color32 {
-    let [r, g, b, _] = background.to_array().map(f32::from);
-    let brightness = 0.3 * r + 0.59 * g + 0.11 * b;
-    if brightness > 110.0 {
-        PEN_COLORS[0]
-    } else {
-        PEN_COLORS[1]
     }
 }
 
@@ -1965,6 +2033,7 @@ fn font_size(card: &Card) -> f32 {
 fn text_color(card: &Card) -> Color32 {
     match card.content {
         Content::Text { color, .. } => color,
+        Content::Note { color } => readable_on(color),
         _ => INK,
     }
 }

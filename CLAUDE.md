@@ -17,6 +17,7 @@ cargo run -- export <file.board> <output folder>
   tables change, and keep older files loading.
 - `src/app.rs`: toolbar, canvas, mouse and keyboard. Undo compares board snapshots, so
   changing `self.board` is enough to get an undo step.
+- `src/color_wheel.rs`: the one colour picker. Use it for anything with a colour.
 - `src/surface.rs`: board textures, frame, paper, pins, thread and shadows.
 - `src/physics.rs`: how strings swing. Visual only; never saved or undone.
 - `src/export.rs`: Markdown export.
