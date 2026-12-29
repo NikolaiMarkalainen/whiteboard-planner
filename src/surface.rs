@@ -92,8 +92,9 @@ impl Surface {
         }
         // Lit from one corner.
         let glow = Color32::from_white_alpha(18);
-        let dusk = Color32::from_black_alpha(60);
-        let between = Color32::from_black_alpha(12);
+        // White shows shade far more than the darker, rougher surfaces do.
+        let (dusk, between) = if material == Material::Smooth { (14, 3) } else { (60, 12) };
+        let (dusk, between) = (Color32::from_black_alpha(dusk), Color32::from_black_alpha(between));
         quad(painter, corners(area), [glow, between, dusk, between]);
     }
 
@@ -130,14 +131,18 @@ pub fn paint_wall(painter: &Painter, view: Rect, area: Rect, zoom: f32) {
     paint_shadow(painter, area.expand(FRAME * zoom), zoom.max(0.4) * 1.6, true);
 }
 
-/// A wooden frame around the board, casting a shadow onto it.
-pub fn paint_frame(painter: &Painter, inner: Rect, zoom: f32) {
+/// A frame around the board, casting a shadow onto it: aluminium for a smooth
+/// whiteboard, wood for the rest.
+pub fn paint_frame(painter: &Painter, inner: Rect, zoom: f32, material: Material) {
     let frame = FRAME * zoom;
     let rect = inner.expand(frame);
-    let wood = Color32::from_rgb(104, 66, 38);
+    let base = match material {
+        Material::Smooth => Color32::from_rgb(158, 163, 169),
+        _ => Color32::from_rgb(104, 66, 38),
+    };
     let shade = |amount: f32| match amount > 0.0 {
-        true => wood.lerp_to_gamma(Color32::WHITE, amount),
-        false => wood.lerp_to_gamma(Color32::BLACK, -amount),
+        true => base.lerp_to_gamma(Color32::WHITE, amount),
+        false => base.lerp_to_gamma(Color32::BLACK, -amount),
     };
     let ring = |outer: Rect, inner: Rect, sides: [[Color32; 2]; 4]| {
         let (o, i) = (corners(outer), corners(inner));
@@ -256,7 +261,7 @@ fn shades(material: Material) -> Vec<f32> {
             let smudge = (noise(x, y, 3, 4) - 0.45).max(0.0) * 0.9;
             1.0 + smudge + (noise(x, y, 200, 1) - 0.5) * 0.12
         }),
-        Material::Smooth => each(&|x, y| 0.985 + (noise(x, y, 3, 2) - 0.5) * 0.03),
+        Material::Smooth => each(&|x, y| 1.005 + (noise(x, y, 3, 2) - 0.5) * 0.02),
     }
 }
 

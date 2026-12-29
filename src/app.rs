@@ -52,7 +52,7 @@ const PEN_COLORS: [Color32; 8] = [
 const BOARDS: [(&str, Color32, Material); 6] = [
     ("Cork", Color32::from_rgb(186, 140, 94), Material::Cork),
     ("Dark cork", Color32::from_rgb(112, 76, 48), Material::Cork),
-    ("Whiteboard", Color32::from_rgb(244, 245, 246), Material::Smooth),
+    ("Whiteboard", Color32::from_rgb(252, 252, 252), Material::Smooth),
     ("Chalkboard", Color32::from_rgb(44, 74, 60), Material::Chalkboard),
     ("Blue felt", Color32::from_rgb(52, 78, 120), Material::Felt),
     ("Red felt", Color32::from_rgb(128, 40, 46), Material::Felt),
@@ -1255,7 +1255,7 @@ impl App {
             (self.board.color, self.board.material),
             ripple,
         );
-        surface::paint_frame(painter, area, zoom);
+        surface::paint_frame(painter, area, zoom, self.board.material);
         let moving: HashSet<CardId> = match &self.drag {
             Drag::Move { cards, .. } => cards.iter().map(|(id, _)| *id).collect(),
             _ => HashSet::new(),
