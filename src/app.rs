@@ -689,6 +689,10 @@ impl App {
             let head = Vec2::splat(surface::LAMP * 2.4);
             bounds = bounds.union(Rect::from_center_size(lamp.pos, head));
         }
+        if let Some(duck) = self.duck() {
+            let size = Vec2::splat(surface::DUCK * 2.0);
+            bounds = bounds.union(Rect::from_center_size(duck, size));
+        }
         let scale = self.canvas.shrink(14.0).size() / bounds.size();
         self.view.zoom = scale.min_elem().clamp(*ZOOM_RANGE.start(), 1.5);
         self.view.pan = self.canvas.center().to_vec2() - bounds.center().to_vec2() * self.view.zoom;
@@ -1414,9 +1418,14 @@ impl App {
         (self.view.to_screen(lamp).distance(p) <= reach).then_some(lamp)
     }
 
+    /// The middle of the duck, on the edge of the board.
+    fn duck(&self) -> Option<Pos2> {
+        Some(surface::perch(self.board.area, self.board.duck?))
+    }
+
     /// The middle of the duck, if the pointer is on it.
     fn duck_at(&self, p: Pos2) -> Option<Pos2> {
-        let duck = self.board.duck?;
+        let duck = self.duck()?;
         let size = Vec2::splat((surface::DUCK * self.view.zoom).max(12.0) * 1.8);
         Rect::from_center_size(self.view.to_screen(duck), size)
             .contains(p)
@@ -1424,11 +1433,14 @@ impl App {
     }
 
     fn toggle_duck(&mut self) {
-        let corner = self.board.area.max - Vec2::splat(surface::DUCK * 1.6);
+        let area = self.board.area;
+        let spot = pos2(area.max.x - area.width() * 0.15, area.min.y);
         self.board.duck = match self.board.duck {
             Some(_) => None,
-            None => Some(corner),
+            None => Some(surface::perch(area, spot)),
         };
+        // Make room for it above the board, unless the view was moved by hand.
+        self.fit_requested |= self.fitted == Some(self.view);
     }
 
     /// Squashes the duck while it is held, and lets it bounce back.
@@ -1458,13 +1470,13 @@ impl App {
     }
 
     fn paint_duck(&self, painter: &egui::Painter) {
-        let Some(duck) = self.board.duck else { return };
+        let Some(duck) = self.duck() else { return };
         let (center, zoom) = (self.view.to_screen(duck), self.view.zoom);
         surface::paint_duck(painter, center, zoom, self.squeeze.amount, self.light());
     }
 
     fn paint_squeak(&self, ui: &Ui, painter: &egui::Painter) {
-        let (Some(duck), Some(start)) = (self.board.duck, self.squeaked) else {
+        let (Some(duck), Some(start)) = (self.duck(), self.squeaked) else {
             return;
         };
         let t = ((ui.input(|i| i.time) - start) / SQUEAK_TIME) as f32;
@@ -1472,7 +1484,7 @@ impl App {
             return;
         }
         let zoom = self.view.zoom;
-        let p = self.view.to_screen(duck) + vec2(20.0, -58.0 - 34.0 * t) * zoom;
+        let p = self.view.to_screen(duck) + vec2(-62.0, -14.0 - 30.0 * t) * zoom;
         let font = FontId::proportional((24.0 * zoom).max(12.0));
         let fade = 1.0 - t * t;
         let shade = Color32::from_black_alpha(170).gamma_multiply(fade);
@@ -1673,7 +1685,10 @@ impl App {
                         card.size = resized(&card.content, *size, world - *start);
                     }
                 }
-                Drag::Duck { offset } => self.board.duck = Some(world + *offset),
+                Drag::Duck { offset } => {
+                    let spot = surface::perch(self.board.area, world + *offset);
+                    self.board.duck = Some(spot);
+                }
                 Drag::Lamp { offset } => {
                     if let Some(lamp) = &mut self.board.lamp {
                         lamp.pos = world + *offset;

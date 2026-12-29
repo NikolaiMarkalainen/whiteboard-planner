@@ -667,7 +667,16 @@ pub fn paint_lamplight(
 }
 
 /// Half the width of the rubber duck, in board units.
-pub const DUCK: f32 = 46.0;
+pub const DUCK: f32 = 38.0;
+
+/// Where a duck put down at `p` ends up: standing on the top of the frame.
+pub fn perch(area: Rect, p: Pos2) -> Pos2 {
+    let x = p.x.clamp(
+        area.min.x + DUCK,
+        (area.max.x - DUCK).max(area.min.x + DUCK),
+    );
+    pos2(x, area.min.y - FRAME * 0.8 - 0.8 * DUCK)
+}
 
 /// `squeeze` squashes it onto whatever it sits on; below 0 it stretches.
 pub fn paint_duck(painter: &Painter, center: Pos2, zoom: f32, squeeze: f32, light: Light) {

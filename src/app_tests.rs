@@ -356,8 +356,11 @@ fn duck_squashes_while_held_and_bounces_back() {
     let mut h = Harness::new();
     h.key(Key::Q, Modifiers::NONE);
     assert!(h.app.board.duck.is_some());
-    // Its usual corner is outside this small window.
-    let duck = pos2(100.0, 100.0);
+    // Its usual spot is outside this small window.
+    h.app.view.pan.y += 200.0;
+    let area = h.app.board.area;
+    let duck = surface::perch(area, pos2(100.0, 0.0));
+    assert!(duck.y < area.min.y);
     h.app.board.duck = Some(duck);
     h.frame(vec![]);
     let p = h.app.view.to_screen(duck);
@@ -378,9 +381,13 @@ fn duck_squashes_while_held_and_bounces_back() {
     // Squeezing changed nothing on the board.
     assert_eq!(h.app.board.duck, Some(duck));
 
-    h.drag(p, p - vec2(200.0, 90.0));
+    // It slides along the edge, and goes along when the edge moves.
+    h.drag(p, p + vec2(-200.0, 90.0));
     let moved = h.app.board.duck.unwrap() - duck;
-    assert!((moved + vec2(200.0, 90.0)).length() < 0.1, "{moved:?}");
+    assert!((moved - vec2(-200.0, 0.0)).length() < 0.1, "{moved:?}");
+    h.app.board.area.min.y -= 50.0;
+    assert_eq!(h.app.duck().unwrap().y, duck.y - 50.0);
+    h.app.board.area = area;
     h.key(Key::Z, Modifiers::COMMAND);
     assert_eq!(h.app.board.duck, Some(duck));
 }

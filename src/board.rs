@@ -228,7 +228,7 @@ pub struct Board {
     pub ink: Vec<Ink>,
     /// Only if it is switched on.
     pub lamp: Option<Lamp>,
-    /// Where the rubber duck sits, if it is out.
+    /// Where the rubber duck was put, if it is out. It stands on the frame above that.
     pub duck: Option<Pos2>,
 }
 
