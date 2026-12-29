@@ -213,6 +213,30 @@ fn the_board_or_the_selection_is_written_out() {
 }
 
 #[test]
+#[cfg(unix)]
+fn claude_answers_in_the_write_panel() {
+    let mut h = Harness::new();
+    h.note(pos2(200.0, 200.0), "Alpha");
+    h.app.clear_selection();
+    h.key(Key::W, Modifiers::NONE);
+    h.frame(vec![]);
+    let ctx = h.ctx.clone();
+    h.app
+        .ask_claude(&ctx, Some(crate::claude::tests::FAKE.into()));
+    let start = std::time::Instant::now();
+    while h.app.answer().is_none() {
+        assert!(start.elapsed().as_secs() < 20);
+        std::thread::sleep(Duration::from_millis(10));
+        h.frame(vec![]);
+    }
+    let answer = h.app.answer().unwrap();
+    assert!(answer.contains("status on"), "{answer}");
+    // Without Claude Code, it says what to do.
+    h.app.ask_claude(&ctx, None);
+    assert!(h.app.answer().unwrap().contains("claude auth login"));
+}
+
+#[test]
 fn strings_connect_and_can_be_deleted() {
     let mut h = Harness::new();
     let a = h.note(pos2(300.0, 200.0), "A");
@@ -1145,6 +1169,15 @@ fn draw_menus() {
             }
             press(&mut h, tab);
             h.shoot(&Path::new(&dir).join(format!("Write {tab}.png")));
+            if tab == "Ask an AI" && std::env::var("ASK_CLAUDE").is_ok() {
+                press(&mut h, "Ask Claude");
+                h.shoot(&Path::new(&dir).join("Asking.png"));
+                while h.app.answer().is_none() {
+                    std::thread::sleep(Duration::from_millis(200));
+                    h.frame(vec![]);
+                }
+                h.shoot(&Path::new(&dir).join("Answer.png"));
+            }
         }
     }
     let (mut h, _) = fresh();

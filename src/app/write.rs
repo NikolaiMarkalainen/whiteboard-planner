@@ -1,6 +1,8 @@
-//! The panel that turns the board, or what is selected on it, into text to copy.
+//! The panel that turns the board, or what is selected on it, into text to copy or to
+//! ask Claude about.
 
 use super::*;
+use crate::claude::{self, Asking};
 use crate::writing::{self, QUESTIONS};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -17,6 +19,10 @@ pub(super) struct Write {
     text: String,
     made_from: Option<(Kind, String, Board)>,
     copied: bool,
+    /// A question Claude is working on.
+    asking: Option<Asking>,
+    /// What Claude said, or why it couldn't. Shown in place of the text.
+    answer: Option<String>,
 }
 
 impl App {
@@ -29,8 +35,29 @@ impl App {
                 text: String::new(),
                 made_from: None,
                 copied: false,
+                asking: None,
+                answer: None,
             }),
         };
+    }
+
+    /// Sends the text on show to Claude.
+    pub(super) fn ask_claude(&mut self, ctx: &egui::Context, program: Option<PathBuf>) {
+        let Some(write) = &mut self.write else { return };
+        let Some(program) = program else {
+            write.answer = Some(claude::MISSING.into());
+            return;
+        };
+        let ctx = ctx.clone();
+        match Asking::start(&program, write.text.clone(), move || ctx.request_repaint()) {
+            Ok(asking) => write.asking = Some(asking),
+            Err(problem) => write.answer = Some(problem),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn answer(&self) -> Option<&str> {
+        self.write.as_ref()?.answer.as_deref()
     }
 
     #[cfg(test)]
@@ -60,7 +87,12 @@ impl App {
         // Below the search bar, if that is open too.
         let down = if self.search.is_some() { 64.0 } else { 12.0 };
         let Some(write) = &mut self.write else { return };
-        let mut close = false;
+        if let Some(answer) = write.asking.as_ref().and_then(Asking::poll) {
+            write.answer = Some(answer.unwrap_or_else(|problem| problem));
+            write.asking = None;
+            write.copied = false;
+        }
+        let (mut close, mut ask) = (false, false);
         egui::Area::new(egui::Id::unique("write"))
             .order(egui::Order::Foreground)
             .pivot(Align2::RIGHT_TOP)
@@ -78,7 +110,8 @@ impl App {
                                 .on_hover_text(hint);
                         }
                     });
-                    if write.kind == Kind::ForAi {
+                    let answered = write.kind == Kind::ForAi && write.answer.is_some();
+                    if write.kind == Kind::ForAi && !answered {
                         ui.horizontal_wrapped(|ui| {
                             for (name, question) in QUESTIONS {
                                 let chosen = write.question == question;
@@ -111,7 +144,8 @@ impl App {
                         .max_height(height)
                         .show(ui, |ui| {
                             // Can be selected, but not changed.
-                            let mut text = write.text.as_str();
+                            let answer = write.answer.as_deref().filter(|_| answered);
+                            let mut text = answer.unwrap_or(&write.text);
                             let field = egui::TextEdit::multiline(&mut text)
                                 .id(egui::Id::unique("write-text"))
                                 .desired_width(f32::INFINITY);
@@ -120,8 +154,23 @@ impl App {
                     ui.horizontal(|ui| {
                         let label = if write.copied { "Copied" } else { "Copy" };
                         if ui.button(label).clicked() {
-                            ctx.copy_text(write.text.clone());
+                            let answer = write.answer.as_ref().filter(|_| answered);
+                            ctx.copy_text(answer.unwrap_or(&write.text).clone());
                             write.copied = true;
+                        }
+                        if answered {
+                            if ui.button("Ask again").clicked() {
+                                write.answer = None;
+                                write.copied = false;
+                            }
+                        } else if write.asking.is_some() {
+                            if ui.button("Stop").clicked() {
+                                write.asking = None;
+                            }
+                            ui.spinner();
+                        } else if write.kind == Kind::ForAi {
+                            let hint = "Sends the text above to Claude through Claude Code on this computer, using your own account";
+                            ask = ui.button("Ask Claude").on_hover_text(hint).clicked();
                         }
                         close = ui.button("Close").on_hover_text("Esc").clicked();
                         ui.weak(match selected {
@@ -132,6 +181,9 @@ impl App {
                     });
                 });
             });
+        if ask {
+            self.ask_claude(ctx, claude::find());
+        }
         if close {
             self.write = None;
         }

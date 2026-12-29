@@ -59,11 +59,14 @@ selected, ready to copy:
 - **Status report**: what is late, in progress, to do and done, with open steps and what
   each task is waiting for (strings that say "blocks" or "needs").
 - **Document**: all the words in reading order, with named areas as chapters.
-- **Ask an AI**: a question with everything on the board under it, to paste into Claude or
-  another AI. Pick a ready-made question or write your own. Pictures and drawings are not
-  included; use "Export", "Text and images" for those.
+- **Ask an AI**: a question with everything on the board under it. Pick a ready-made question
+  or write your own, then press "Ask Claude" to get the answer in the panel, or copy it into
+  any AI. Pictures and drawings are not included; use "Export", "Text and images" for those.
 
-The app itself doesn't send the board anywhere.
+"Ask Claude" needs [Claude Code](https://claude.com/claude-code), signed in once with
+`claude auth login`, and counts towards your own Claude plan. It sends the text on show when
+you press the button, and nothing at any other time. Claude can only answer: it gets no
+access to your files or to the board itself.
 
 ## Sharing a board
 

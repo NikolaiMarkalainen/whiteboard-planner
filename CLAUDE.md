@@ -32,6 +32,7 @@ To see what the board looks like, export it to a `.png` instead. The same comman
 - `src/physics.rs`: how strings swing and the duck squashes. Visual only; never saved or undone.
 - `src/sound.rs`: sounds generated in code. Tests record them instead of playing them.
 - `src/writing.rs`: status report, document and AI questions; `src/app/write.rs` is their panel.
+- `src/claude.rs`: "Ask Claude", through the user's Claude Code. Keep it without tools or settings.
 - `src/export.rs`: Markdown export. `src/picture.rs`: PNG and PDF, drawn off screen by a
   second `App`.
 - `src/photo.rs`: image decoding, clipboard images, copied file paths.

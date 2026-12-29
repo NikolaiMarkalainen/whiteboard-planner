@@ -2,6 +2,7 @@
 
 mod app;
 mod board;
+mod claude;
 mod color_wheel;
 mod duck;
 mod export;

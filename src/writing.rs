@@ -1,5 +1,5 @@
 //! Text made from a board: a status report, a document to read, or everything on it
-//! with a question for an AI. Nothing here is sent anywhere.
+//! with a question for an AI.
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
