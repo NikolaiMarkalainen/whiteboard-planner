@@ -716,8 +716,9 @@ impl App {
             bounds.max.y += surface::TRAY;
         }
         if let Some(lamp) = self.board.lamp {
-            let head = Vec2::splat(surface::LAMP * 2.4);
-            bounds = bounds.union(Rect::from_center_size(lamp.pos, head));
+            let back = surface::lamp_back(self.board.area, lamp.pos, 1.0);
+            let head = Rect::from_two_pos(lamp.pos, back).expand(surface::LAMP);
+            bounds = bounds.union(head);
         }
         if let Some(duck) = self.duck() {
             let size = Vec2::splat(surface::DUCK * 2.0);
@@ -1064,7 +1065,7 @@ impl App {
                 ["Bottom left", "Bottom", "Bottom right"],
             ];
             // Just outside the frame, so the light rakes across the whole board.
-            let around = area.expand(75.0);
+            let around = area.expand(45.0);
             egui::Grid::new("directions")
                 .spacing(Vec2::splat(4.0))
                 .show(ui, |ui| {
@@ -1446,7 +1447,9 @@ impl App {
     fn lamp_at(&self, p: Pos2) -> Option<Pos2> {
         let reach = (surface::LAMP * self.view.zoom).max(12.0);
         let lamp = self.board.lamp?.pos;
-        (self.view.to_screen(lamp).distance(p) <= reach).then_some(lamp)
+        let back = surface::lamp_back(self.board.area, lamp, 1.0);
+        let (from, to) = (self.view.to_screen(lamp), self.view.to_screen(back));
+        (distance_to_segment(p, from, to) <= reach).then_some(lamp)
     }
 
     /// The middle of the duck.
@@ -1637,7 +1640,7 @@ impl App {
         self.board.lamp = match self.board.lamp {
             Some(_) => None,
             None => Some(Lamp {
-                pos: pos2(area.min.x + area.width() * 0.42, area.min.y + 70.0),
+                pos: pos2(area.min.x + area.width() * 0.42, area.min.y + 110.0),
                 color: self.lamp_color,
                 shadows: 1.0,
             }),
