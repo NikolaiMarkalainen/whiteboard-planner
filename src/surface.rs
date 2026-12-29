@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use eframe::egui::TextureId;
 use eframe::egui::{
     self, Color32, ColorImage, Mesh, Painter, Pos2, Rect, Shape, Stroke, TextureHandle,
     TextureOptions, Vec2, pos2, vec2,
@@ -9,6 +10,7 @@ use eframe::egui::{
 
 use crate::board::Material;
 use crate::color_wheel::Hsv;
+use crate::duck::{EXTENT, Vec3};
 
 /// Texture size in pixels, and how much board it covers at 100% zoom.
 const SIDE: usize = 512;
@@ -669,7 +671,7 @@ pub fn paint_lamplight(
 /// Half the width of the rubber duck, in board units.
 pub const DUCK: f32 = 38.0;
 
-/// Where a duck put down at `p` ends up: standing on the top of the frame.
+/// The spot on top of the frame closest to `p`, for the duck to stand on.
 pub fn perch(area: Rect, p: Pos2) -> Pos2 {
     let x = p.x.clamp(
         area.min.x + DUCK,
@@ -678,91 +680,29 @@ pub fn perch(area: Rect, p: Pos2) -> Pos2 {
     pos2(x, area.min.y - FRAME * 0.8 - 0.8 * DUCK)
 }
 
-/// `squeeze` squashes it onto whatever it sits on; below 0 it stretches.
-pub fn paint_duck(painter: &Painter, center: Pos2, zoom: f32, squeeze: f32, light: Light) {
+/// Which way the light comes from, for the 3D duck.
+pub fn light_on_duck(center: Pos2, light: Light) -> Vec3 {
+    let towards = light
+        .lamp
+        .map_or(vec2(-0.6, -0.8), |lamp| (lamp - center).normalized());
+    // Rounded, so that it isn't drawn again for every tiny change.
+    let round = |v: f32| (v * 20.0).round() / 20.0;
+    Vec3(round(towards.x * 0.85), round(-towards.y * 0.85), 0.75)
+}
+
+/// The duck's shadow, and the picture of it made by `duck::render`.
+pub fn paint_duck(painter: &Painter, center: Pos2, zoom: f32, light: Light, duck: TextureId) {
     let unit = DUCK * zoom;
-    let (wide, tall) = (1.0 + 0.24 * squeeze, 1.0 - 0.42 * squeeze);
-    // Coordinates run from -1 to 1, with the bottom of the duck at y = 0.8.
-    let at = |x: f32, y: f32| center + vec2(x * wide, 0.8 - (0.8 - y) * tall) * unit;
-    let size = |x: f32, y: f32| vec2(x * wide, y * tall) * unit;
-    let (body, body_size) = (at(-0.08, 0.32), size(0.8, 0.48));
-    let (head, head_size) = (at(0.3, -0.42), size(0.43, 0.42));
-    let tail = |by: Vec2| {
-        let points = [
-            at(-0.45, 0.02),
-            at(-0.98, -0.2),
-            at(-0.85, 0.35),
-            at(-0.5, 0.55),
-        ];
-        points.map(|p| p + by).to_vec()
-    };
-
+    let rect = Rect::from_center_size(center, Vec2::splat(2.0 * EXTENT * unit));
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    // Its own outline in black, blurred by spreading copies of it around.
     let shadow = light.cast(center, 0.05, vec2(5.0, 8.0) * zoom);
-    for i in 0..6 {
-        let blur = Vec2::splat((6 - i) as f32 * 1.6 * zoom);
-        let faint = Color32::from_black_alpha(22);
-        painter.add(Shape::ellipse_filled(
-            body + shadow,
-            body_size + blur,
-            faint,
-        ));
-        painter.add(Shape::ellipse_filled(
-            head + shadow,
-            head_size + blur,
-            faint,
-        ));
+    for i in 0..16 {
+        let spread = Vec2::angled(i as f32 * 2.4) * (i as f32 / 16.0).sqrt() * 6.0 * zoom;
+        let faint = Color32::from_black_alpha(17);
+        painter.image(duck, rect.translate(shadow + spread), uv, faint);
     }
-
-    let (deep, yellow, shine) = (
-        Color32::from_rgb(214, 142, 8),
-        Color32::from_rgb(255, 208, 34),
-        Color32::from_rgb(255, 242, 160),
-    );
-    // Rounded by stacking ever smaller and lighter ellipses towards the light.
-    let round = |center: Pos2, size: Vec2, deep: Color32, middle: Color32, shine: Color32| {
-        for i in 0..18 {
-            let t = i as f32 / 17.0;
-            let color = if t < 0.5 {
-                deep.lerp_to_gamma(middle, t * 2.0)
-            } else {
-                middle.lerp_to_gamma(shine, (t * 2.0 - 1.0).powi(2))
-            };
-            let offset = vec2(-0.24, -0.34) * size * t;
-            painter.add(Shape::ellipse_filled(
-                center + offset,
-                size * (1.0 - 0.84 * t),
-                color,
-            ));
-        }
-    };
-    painter.add(Shape::convex_polygon(
-        tail(Vec2::ZERO),
-        yellow,
-        Stroke::new(1.5 * zoom, deep),
-    ));
-    round(body, body_size, deep, yellow, shine);
-    round(at(-0.2, 0.3), size(0.38, 0.23), deep, yellow, yellow);
-
-    // The beak opens as it squeaks.
-    let (red, orange, pale) = (
-        Color32::from_rgb(178, 62, 10),
-        Color32::from_rgb(242, 112, 24),
-        Color32::from_rgb(255, 176, 96),
-    );
-    let gape = 0.1 * squeeze.max(0.0);
-    round(at(0.76, -0.27 + gape), size(0.2, 0.08), red, orange, orange);
-    round(head, head_size, deep, yellow, shine);
-    round(at(0.78, -0.37 - gape), size(0.25, 0.1), red, orange, pale);
-
-    let eye = at(0.43, -0.54);
-    let wide_eyed = unit * (0.085 + 0.05 * squeeze.clamp(0.0, 1.0));
-    painter.circle_filled(eye, wide_eyed * 1.25, Color32::WHITE);
-    painter.circle_filled(eye, wide_eyed, Color32::from_rgb(26, 22, 20));
-    painter.circle_filled(
-        eye + vec2(-0.3, -0.35) * wide_eyed,
-        wide_eyed * 0.32,
-        Color32::WHITE,
-    );
+    painter.image(duck, rect, uv, Color32::WHITE);
 }
 
 /// Radius of the lamp's head in board units.

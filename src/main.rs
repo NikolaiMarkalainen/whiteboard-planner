@@ -3,6 +3,7 @@
 mod app;
 mod board;
 mod color_wheel;
+mod duck;
 mod export;
 mod photo;
 mod physics;

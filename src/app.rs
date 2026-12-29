@@ -12,10 +12,11 @@ use eframe::egui::{
 };
 
 use crate::board::{
-    Board, Card, CardId, Content, Error, Ink, Lamp, Link, Material, NOTE_COLORS, PHOTO_BORDER,
-    PHOTO_CAPTION, distance_to_segment,
+    Board, Card, CardId, Content, Duck, Error, Ink, Lamp, Link, Material, NOTE_COLORS,
+    PHOTO_BORDER, PHOTO_CAPTION, distance_to_segment,
 };
 use crate::color_wheel::{self, CHALK, INK, menu, readable_on};
+use crate::duck::{self, Pose};
 use crate::export;
 use crate::photo;
 use crate::physics::{Key as RopeKey, Physics, Squeeze};
@@ -112,6 +113,15 @@ impl View {
     }
 }
 
+/// What a picture of the duck depends on.
+#[derive(PartialEq)]
+struct DuckPicture {
+    size: usize,
+    squeeze: f32,
+    pose: Pose,
+    light: duck::Vec3,
+}
+
 /// What the current mouse drag is doing. Positions are in board coordinates.
 enum Drag {
     None,
@@ -139,6 +149,11 @@ enum Drag {
     },
     Erase {
         last: Pos2,
+    },
+    /// Turning the duck; `start` is on the screen.
+    Turn {
+        start: Pos2,
+        pose: Pose,
     },
     /// `offset` is from the pointer to the middle of the duck.
     Duck {
@@ -208,6 +223,8 @@ pub struct App {
     /// Colour for new notes.
     note_color: Color32,
     squeeze: Squeeze,
+    /// The latest picture of the duck, and what it was drawn for.
+    duck_picture: Option<(DuckPicture, TextureHandle)>,
     /// When the duck last squeaked.
     squeaked: Option<f64>,
     /// Colour the lamp gets when it is switched on.
@@ -256,6 +273,7 @@ impl Default for App {
             text_size: 26.0,
             note_color: NOTE_COLORS[0],
             squeeze: Squeeze::default(),
+            duck_picture: None,
             squeaked: None,
             lamp_color: LIGHT_COLORS[0],
             viewer: None,
@@ -936,7 +954,7 @@ impl App {
         }
         self.lamp_menu(ui);
         let mut out = self.board.duck.is_some();
-        let hint = "A rubber duck to talk to. Squeeze it! (Q)";
+        let hint = "A rubber duck to talk to. Hold to squeeze it, drag to move it, right-drag to turn it (Q)";
         if ui
             .toggle_value(&mut out, "Duck")
             .on_hover_text(hint)
@@ -1339,6 +1357,7 @@ impl App {
         // Recomputed because the pointer may just have changed the board.
         let hidden = self.board.hidden();
         self.simulate(ui, &hidden);
+        self.render_duck(ui.ctx());
         self.paint(ui, &hidden);
         self.editor(ui, &hidden);
     }
@@ -1418,9 +1437,13 @@ impl App {
         (self.view.to_screen(lamp).distance(p) <= reach).then_some(lamp)
     }
 
-    /// The middle of the duck, on the edge of the board.
+    /// The middle of the duck.
     fn duck(&self) -> Option<Pos2> {
-        Some(surface::perch(self.board.area, self.board.duck?))
+        let duck = self.board.duck?;
+        Some(match duck.perched {
+            true => surface::perch(self.board.area, duck.pos),
+            false => duck.pos,
+        })
     }
 
     /// The middle of the duck, if the pointer is on it.
@@ -1437,7 +1460,11 @@ impl App {
         let spot = pos2(area.max.x - area.width() * 0.15, area.min.y);
         self.board.duck = match self.board.duck {
             Some(_) => None,
-            None => Some(surface::perch(area, spot)),
+            None => Some(Duck {
+                pos: surface::perch(area, spot),
+                perched: true,
+                pose: Pose::default(),
+            }),
         };
         // Make room for it above the board, unless the view was moved by hand.
         self.fit_requested |= self.fitted == Some(self.view);
@@ -1469,10 +1496,45 @@ impl App {
         }
     }
 
+    /// Draws the duck again if it was squeezed, or the light or zoom changed.
+    fn render_duck(&mut self, ctx: &egui::Context) {
+        let (Some(duck), Some(Duck { pose, .. })) = (self.duck(), self.board.duck) else {
+            return;
+        };
+        // Twice as fine as the screen, for smooth edges.
+        let points = 2.0 * duck::EXTENT * surface::DUCK * self.view.zoom;
+        let pixels = (points * ctx.pixels_per_point() * 2.0 / 32.0).ceil() as usize * 32;
+        let picture = DuckPicture {
+            size: pixels.clamp(32, 320),
+            squeeze: self.squeeze.amount,
+            pose,
+            light: surface::light_on_duck(self.view.to_screen(duck), self.light()),
+        };
+        if self
+            .duck_picture
+            .as_ref()
+            .is_some_and(|(p, _)| *p == picture)
+        {
+            return;
+        }
+        let image = duck::render(picture.size, picture.squeeze, pose, picture.light);
+        let options = egui::TextureOptions::LINEAR;
+        match &mut self.duck_picture {
+            Some((last, texture)) => {
+                texture.set(image, options);
+                *last = picture;
+            }
+            None => self.duck_picture = Some((picture, ctx.load_texture("duck", image, options))),
+        }
+    }
+
     fn paint_duck(&self, painter: &egui::Painter) {
+        let Some((_, picture)) = &self.duck_picture else {
+            return;
+        };
         let Some(duck) = self.duck() else { return };
         let (center, zoom) = (self.view.to_screen(duck), self.view.zoom);
-        surface::paint_duck(painter, center, zoom, self.squeeze.amount, self.light());
+        surface::paint_duck(painter, center, zoom, self.light(), picture.id());
     }
 
     fn paint_squeak(&self, ui: &Ui, painter: &egui::Painter) {
@@ -1659,7 +1721,15 @@ impl App {
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             let primary = response.drag_started_by(PointerButton::Primary);
-            self.drag = self.begin_drag(origin, primary, modifiers, hidden);
+            let turn = response.drag_started_by(PointerButton::Secondary)
+                && self.duck_at(origin).is_some();
+            self.drag = match self.board.duck.filter(|_| turn) {
+                Some(duck) => Drag::Turn {
+                    start: origin,
+                    pose: duck.pose,
+                },
+                None => self.begin_drag(origin, primary, modifiers, hidden),
+            };
         }
         self.squeeze_duck(ui, response);
         if response.dragged()
@@ -1686,8 +1756,22 @@ impl App {
                     }
                 }
                 Drag::Duck { offset } => {
-                    let spot = surface::perch(self.board.area, world + *offset);
-                    self.board.duck = Some(spot);
+                    if let Some(duck) = &mut self.board.duck {
+                        // It hops onto the frame when it comes close.
+                        let spot = world + *offset;
+                        let edge = surface::perch(self.board.area, spot);
+                        duck.perched = edge.distance(spot) < 24.0;
+                        duck.pos = if duck.perched { edge } else { spot };
+                    }
+                }
+                Drag::Turn { start, pose } => {
+                    if let Some(duck) = &mut self.board.duck {
+                        let by = (p - *start) * 0.012;
+                        duck.pose = Pose {
+                            turn: pose.turn + by.x,
+                            tip: pose.tip + by.y,
+                        };
+                    }
                 }
                 Drag::Lamp { offset } => {
                     if let Some(lamp) = &mut self.board.lamp {
@@ -1805,9 +1889,11 @@ impl App {
                 .and_then(|id| self.board.card(id))
                 .is_some_and(|c| self.resize_handle(c).contains(p));
             let icon = match &self.drag {
-                Drag::Pan | Drag::Move { .. } | Drag::Lamp { .. } | Drag::Duck { .. } => {
-                    CursorIcon::Grabbing
-                }
+                Drag::Pan
+                | Drag::Move { .. }
+                | Drag::Lamp { .. }
+                | Drag::Duck { .. }
+                | Drag::Turn { .. } => CursorIcon::Grabbing,
                 Drag::None
                     if matches!(self.tool, Tool::Select | Tool::Area)
                         && self.lamp_at(p).or(self.duck_at(p)).is_some() =>

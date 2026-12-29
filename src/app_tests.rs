@@ -361,7 +361,7 @@ fn duck_squashes_while_held_and_bounces_back() {
     let area = h.app.board.area;
     let duck = surface::perch(area, pos2(100.0, 0.0));
     assert!(duck.y < area.min.y);
-    h.app.board.duck = Some(duck);
+    h.app.board.duck.as_mut().unwrap().pos = duck;
     h.frame(vec![]);
     let p = h.app.view.to_screen(duck);
     h.frame(vec![Event::PointerMoved(p)]);
@@ -379,17 +379,52 @@ fn duck_squashes_while_held_and_bounces_back() {
     assert!(lowest < -0.05, "it should overshoot: {lowest}");
     assert_eq!(h.app.squeeze.amount, 0.0);
     // Squeezing changed nothing on the board.
-    assert_eq!(h.app.board.duck, Some(duck));
+    assert_eq!(h.app.duck(), Some(duck));
 
-    // It slides along the edge, and goes along when the edge moves.
-    h.drag(p, p + vec2(-200.0, 90.0));
-    let moved = h.app.board.duck.unwrap() - duck;
+    // Close to the edge it slides along it, and goes along when the edge moves.
+    h.drag(p, p + vec2(-200.0, 15.0));
+    let moved = h.app.duck().unwrap() - duck;
     assert!((moved - vec2(-200.0, 0.0)).length() < 0.1, "{moved:?}");
     h.app.board.area.min.y -= 50.0;
     assert_eq!(h.app.duck().unwrap().y, duck.y - 50.0);
     h.app.board.area = area;
     h.key(Key::Z, Modifiers::COMMAND);
-    assert_eq!(h.app.board.duck, Some(duck));
+    assert_eq!(h.app.duck(), Some(duck));
+
+    // Further away it stays where it is put.
+    h.drag(p, p + vec2(-150.0, 200.0));
+    let moved = h.app.duck().unwrap() - duck;
+    assert!((moved - vec2(-150.0, 200.0)).length() < 0.1, "{moved:?}");
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.app.duck(), Some(duck));
+}
+
+#[test]
+fn right_drag_turns_the_duck_and_nothing_else() {
+    let mut h = Harness::new();
+    h.key(Key::Q, Modifiers::NONE);
+    let duck = h.app.board.duck.as_mut().unwrap();
+    (duck.pos, duck.perched) = (pos2(100.0, 100.0), false);
+    h.frame(vec![]);
+    let (view, p) = (h.app.view, h.app.view.to_screen(pos2(100.0, 100.0)));
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Secondary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let to = p + vec2(100.0, -50.0);
+    h.frame(vec![Event::PointerMoved(p)]);
+    h.frame(vec![button(p, true)]);
+    h.frame(vec![Event::PointerMoved(to)]);
+    h.frame(vec![button(to, false)]);
+    h.frame(vec![]);
+    let duck = h.app.board.duck.unwrap();
+    assert!((duck.pose.turn - 1.2).abs() < 0.01 && (duck.pose.tip + 0.6).abs() < 0.01);
+    assert_eq!(duck.pos, pos2(100.0, 100.0));
+    assert!(h.app.view == view && h.app.squeeze.amount == 0.0);
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.app.board.duck.unwrap().pose, Default::default());
 }
 
 #[test]

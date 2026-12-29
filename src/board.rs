@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::duck::Pose;
 use eframe::egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 use rusqlite::{Connection, OpenFlags, params};
 
@@ -15,7 +16,8 @@ const APPLICATION_ID: i32 = 0x5742_504C;
 /// 1: cards and strings. 2: adds board colour and texture, ink, and text boxes.
 /// 3: adds images attached to notes. 4: adds the lamp,
 /// and lets notes be any colour. 5: adds the duck.
-const FORMAT_VERSION: i32 = 5;
+/// 6: the duck can be anywhere, and turned.
+const FORMAT_VERSION: i32 = 6;
 
 /// White border around a photo, and the strip under it for the caption.
 pub const PHOTO_BORDER: f32 = 8.0;
@@ -228,8 +230,17 @@ pub struct Board {
     pub ink: Vec<Ink>,
     /// Only if it is switched on.
     pub lamp: Option<Lamp>,
-    /// Where the rubber duck was put, if it is out. It stands on the frame above that.
-    pub duck: Option<Pos2>,
+    /// Only if it is out.
+    pub duck: Option<Duck>,
+}
+
+/// The rubber duck.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Duck {
+    pub pos: Pos2,
+    /// Standing on the frame, wherever that moves to.
+    pub perched: bool,
+    pub pose: Pose,
 }
 
 /// Its brightness is how bright the colour is.
@@ -386,7 +397,8 @@ impl Board {
                 text TEXT NOT NULL, collapsed INTEGER NOT NULL,
                 color INTEGER NOT NULL, image BLOB, font_size REAL
             );
-            CREATE TABLE duck (x REAL NOT NULL, y REAL NOT NULL);
+            CREATE TABLE duck (x REAL NOT NULL, y REAL NOT NULL, perched INTEGER NOT NULL,
+                turn REAL NOT NULL, tip REAL NOT NULL);
             CREATE TABLE lamp (x REAL NOT NULL, y REAL NOT NULL, color INTEGER NOT NULL,
                 shadows REAL NOT NULL);
             CREATE TABLE attachments (
@@ -438,8 +450,11 @@ impl Board {
                 )?;
             }
         }
-        if let Some(duck) = self.duck {
-            tx.execute("INSERT INTO duck VALUES (?1, ?2)", params![duck.x, duck.y])?;
+        if let Some(Duck { pos, perched, pose }) = self.duck {
+            tx.execute(
+                "INSERT INTO duck VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![pos.x, pos.y, perched, pose.turn, pose.tip],
+            )?;
         }
         if let Some(Lamp {
             pos,
@@ -549,10 +564,21 @@ impl Board {
             ..Self::default()
         };
         if version >= 5 {
-            let mut query = db.prepare("SELECT x, y FROM duck")?;
+            let columns = match version {
+                5 => "x, y, 1, 0.0, 0.0",
+                _ => "x, y, perched, turn, tip",
+            };
+            let mut query = db.prepare(&format!("SELECT {columns} FROM duck"))?;
             let mut rows = query.query([])?;
             if let Some(r) = rows.next()? {
-                board.duck = Some(pos2(r.get(0)?, r.get(1)?));
+                board.duck = Some(Duck {
+                    pos: pos2(r.get(0)?, r.get(1)?),
+                    perched: r.get(2)?,
+                    pose: Pose {
+                        turn: r.get(3)?,
+                        tip: r.get(4)?,
+                    },
+                });
             }
         }
         if version >= 4 {
@@ -657,7 +683,14 @@ mod tests {
         let mut b = board(&[(1, 2), (2, 3)]);
         b.cards[3].content = Content::Image(Arc::new(vec![1, 2, 3]));
         b.cards[0].collapsed = true;
-        b.duck = Some(pos2(-7.0, 88.5));
+        b.duck = Some(Duck {
+            pos: pos2(-7.0, 88.5),
+            perched: false,
+            pose: Pose {
+                turn: 1.25,
+                tip: -0.5,
+            },
+        });
         b.lamp = Some(Lamp {
             pos: pos2(12.0, -34.5),
             color: Color32::from_rgb(9, 80, 255),
@@ -690,6 +723,13 @@ mod tests {
         let b = board(&[(1, 2)]);
         b.save(&path).unwrap();
         let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "DROP TABLE duck; CREATE TABLE duck (x REAL NOT NULL, y REAL NOT NULL);
+             INSERT INTO duck VALUES (3.0, 4.0); PRAGMA user_version = 5;",
+        )
+        .unwrap();
+        let duck = Board::load(&path).unwrap().duck.unwrap();
+        assert_eq!((duck.pos, duck.perched), (pos2(3.0, 4.0), true));
         db.execute_batch("DROP TABLE duck; PRAGMA user_version = 4;")
             .unwrap();
         assert_eq!(Board::load(&path).unwrap().duck, None);
