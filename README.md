@@ -31,7 +31,8 @@ cargo run --release
 | Board colour and texture | "Board" in the toolbar |
 | Light the board with a lamp | `L`, or "Lamp" in the toolbar; drag its head to move it, and pick its colour, direction and shadow length under "Light" |
 | Expand the board | "Expand" in the toolbar, drag any side of the frame, or just put something past the edge |
-| Select several | Ctrl+click, or Shift+drag a box |
+| Select several notes and drawings | `M` or "Select area", then drag a box; or Ctrl+click, or Shift+drag |
+| Move a selection | Drag anything in it |
 | Delete | Select a card or string, then `Del` |
 | Undo / redo | Ctrl+Z / Ctrl+Shift+Z |
 

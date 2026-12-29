@@ -318,6 +318,40 @@ fn colour_wheel_picks_by_dragging_and_remembers_hue() {
 }
 
 #[test]
+fn notes_and_drawings_move_together() {
+    let mut h = Harness::new();
+    let near = h.note(pos2(400.0, 300.0), "Near");
+    let far = h.note(pos2(900.0, 300.0), "Far");
+    h.key(Key::P, Modifiers::NONE);
+    h.drag(pos2(300.0, 460.0), pos2(500.0, 460.0));
+    h.key(Key::M, Modifiers::NONE);
+    h.drag(pos2(250.0, 190.0), pos2(560.0, 520.0));
+    assert_eq!(h.app.selection, HashSet::from([near]));
+    assert_eq!(h.app.ink_selection.len(), 1);
+
+    let note = |h: &Harness, id| h.app.board.card(id).unwrap().pos;
+    let (before, other, line) = (note(&h, near), note(&h, far), h.app.board.ink[0].bounds.min);
+    // Picking up the gap between them works too.
+    h.drag(pos2(400.0, 425.0), pos2(430.0, 445.0));
+    let by = vec2(30.0, 20.0);
+    assert!((note(&h, near) - before - by).length() < 0.1);
+    assert!((h.app.board.ink[0].bounds.min - line - by).length() < 0.1);
+    assert_eq!(note(&h, far), other);
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(
+        (note(&h, near), h.app.board.ink[0].bounds.min),
+        (before, line)
+    );
+
+    // The ordinary tool can pick up a drawing by its line, and delete it.
+    h.key(Key::V, Modifiers::NONE);
+    h.drag(pos2(400.0, 460.0), pos2(400.0, 500.0));
+    assert!((h.app.board.ink[0].bounds.min.y - line.y - 40.0).abs() < 0.1);
+    h.key(Key::Delete, Modifiers::NONE);
+    assert!(h.app.board.ink.is_empty() && h.app.board.cards.len() == 2);
+}
+
+#[test]
 fn zoom_keeps_the_point_under_the_cursor() {
     let mut view = View {
         pan: vec2(30.0, -20.0),

@@ -104,6 +104,25 @@ impl Ink {
         }))
     }
 
+    pub fn moved(&self, by: Vec2) -> Self {
+        let points = self.points.iter().map(|p| *p + by).collect();
+        Self::new(points, self.color, self.width)
+    }
+
+    pub fn recolored(&self, color: Color32) -> Self {
+        Self::new(self.points.clone(), color, self.width)
+    }
+
+    /// Distance from `p` to the edge of the line; negative on the line itself.
+    pub fn distance(&self, p: Pos2) -> f32 {
+        let ends = self
+            .points
+            .windows(2)
+            .map(|w| distance_to_segment(p, w[0], w[1]));
+        let nearest = ends.fold(self.points[0].distance(p), f32::min);
+        nearest - self.width / 2.0
+    }
+
     /// What is left after rubbing out a circle, or `None` if it wasn't touched.
     fn erase(&self, center: Pos2, radius: f32) -> Option<Vec<Ink>> {
         let radius = radius + self.width / 2.0;
@@ -165,6 +184,12 @@ impl PartialEq for Ink {
         // Boards are compared every frame, so avoid walking every point.
         Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
     }
+}
+
+pub fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let t = ((p - a).dot(ab) / ab.length_sq().max(f32::EPSILON)).clamp(0.0, 1.0);
+    p.distance(a + ab * t)
 }
 
 /// The part of a line inside a circle, as fractions along the line.

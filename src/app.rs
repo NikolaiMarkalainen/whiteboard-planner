@@ -1,6 +1,6 @@
 //! The window: toolbar, canvas, and everything you can do with the mouse and keyboard.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -13,7 +13,7 @@ use eframe::egui::{
 
 use crate::board::{
     Board, Card, CardId, Content, Error, Ink, Lamp, Link, Material, NOTE_COLORS, PHOTO_BORDER,
-    PHOTO_CAPTION,
+    PHOTO_CAPTION, distance_to_segment,
 };
 use crate::color_wheel::{self, CHALK, INK, menu, readable_on};
 use crate::export;
@@ -79,6 +79,8 @@ const BOARDS: [(&str, Color32, Material); 6] = [
 #[derive(Clone, Copy, PartialEq)]
 enum Tool {
     Select,
+    /// Drags a box around several things.
+    Area,
     Pen,
     Text,
     Eraser,
@@ -115,6 +117,7 @@ enum Drag {
     Move {
         start: Pos2,
         cards: Vec<(CardId, Pos2)>,
+        ink: Vec<(usize, Ink)>,
     },
     Resize {
         id: CardId,
@@ -124,8 +127,10 @@ enum Drag {
     String {
         from: CardId,
     },
+    /// `add` keeps what was already selected.
     Select {
         start: Pos2,
+        add: bool,
     },
     Draw {
         points: Vec<Pos2>,
@@ -178,6 +183,8 @@ pub struct App {
     /// The view as last fitted. While it stays untouched, resizing the window refits it.
     fitted: Option<View>,
     selection: HashSet<CardId>,
+    /// Selected drawings, as positions in `board.ink`.
+    ink_selection: BTreeSet<usize>,
     selected_link: Option<Link>,
     /// The card being typed in, and whether it still needs keyboard focus.
     editing: Option<(CardId, bool)>,
@@ -227,6 +234,7 @@ impl Default for App {
             fit_requested: true,
             fitted: None,
             selection: HashSet::new(),
+            ink_selection: BTreeSet::new(),
             selected_link: None,
             editing: None,
             drag: Drag::None,
@@ -463,6 +471,7 @@ impl App {
             self.drag = Drag::None;
             let board = &self.board;
             self.selection.retain(|id| board.card(*id).is_some());
+            self.ink_selection.clear();
         }
     }
 
@@ -483,7 +492,7 @@ impl App {
             content,
             attachments: vec![],
         });
-        self.selection = HashSet::from([id]);
+        self.select_only(id);
         self.selected_link = None;
         id
     }
@@ -638,7 +647,12 @@ impl App {
         // A collapsed card stands for its whole branch.
         let doomed = self.with_collapsed_branches(self.selection.clone());
         self.board.remove_cards(&doomed);
-        self.selection.clear();
+        let mut index = 0;
+        self.board.ink.retain(|_| {
+            index += 1;
+            !self.ink_selection.contains(&(index - 1))
+        });
+        self.clear_selection();
         self.editing = None;
     }
 
@@ -695,6 +709,7 @@ impl App {
                 ui.label(match self.status.as_str() {
                     "" => match self.tool {
                         Tool::Select => "Scroll to move, Ctrl+scroll to zoom. Drag from a pin to tie a string, or drag the frame to resize the board.",
+                        Tool::Area => "Drag a box around notes and drawings, then drag any of them to move them all. Ctrl adds to the selection.",
                         Tool::Pen => "Drag to draw. Middle-drag or scroll to move. Esc when done.",
                         Tool::Text => "Click where the text should go.",
                         Tool::Eraser => "Drag over drawings to rub them out. Cards and strings are safe. Esc when done.",
@@ -769,16 +784,19 @@ impl App {
             let hidden = self.board.hidden();
             let ids = self.board.cards.iter().map(|c| c.id);
             self.selection = ids.filter(|id| !hidden.contains(id)).collect();
+            self.ink_selection = (0..self.board.ink.len()).collect();
         } else if pressed(Modifiers::NONE, Key::Delete) || pressed(Modifiers::NONE, Key::Backspace)
         {
             self.delete_selected();
         } else if pressed(Modifiers::NONE, Key::Escape) {
-            self.selection.clear();
+            self.clear_selection();
             self.selected_link = None;
             self.drag = Drag::None;
             self.tool = Tool::Select;
         } else if pressed(Modifiers::NONE, Key::V) {
             self.tool = Tool::Select;
+        } else if pressed(Modifiers::NONE, Key::M) {
+            self.tool = Tool::Area;
         } else if pressed(Modifiers::NONE, Key::P) {
             self.tool = Tool::Pen;
         } else if pressed(Modifiers::NONE, Key::T) {
@@ -818,6 +836,32 @@ impl App {
     /// Stops the "n" of the N shortcut from ending up in the new note.
     fn swallow_typing(&self, ctx: &egui::Context) {
         ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Text(_))));
+    }
+
+    fn clear_selection(&mut self) {
+        self.selection.clear();
+        self.ink_selection.clear();
+    }
+
+    fn select_only(&mut self, id: CardId) {
+        self.clear_selection();
+        self.selection.insert(id);
+    }
+
+    /// The area around everything selected, if that is more than one thing.
+    fn selection_bounds(&self) -> Option<Rect> {
+        let cards = self
+            .board
+            .cards
+            .iter()
+            .filter(|c| self.selection.contains(&c.id));
+        let ink = self
+            .ink_selection
+            .iter()
+            .filter_map(|i| self.board.ink.get(*i));
+        let several = self.selection.len() + self.ink_selection.len() > 1;
+        let bounds = cards.map(Card::rect).chain(ink.map(|i| i.bounds));
+        bounds.reduce(|a, b| a.union(b)).filter(|_| several)
     }
 
     fn single_selection(&self) -> Option<CardId> {
@@ -876,7 +920,12 @@ impl App {
         self.lamp_menu(ui);
         ui.separator();
         for (tool, name, hint) in [
-            (Tool::Select, "Select", "Move and connect cards (V)"),
+            (Tool::Select, "Select", "Move and connect things (V)"),
+            (
+                Tool::Area,
+                "Select area",
+                "Drag a box around notes and drawings, then move them together (M)",
+            ),
             (Tool::Pen, "Pen", "Draw on the board (P)"),
             (Tool::Text, "Text", "Write straight on the board (T)"),
             (Tool::Eraser, "Eraser", "Rub out drawings (E)"),
@@ -931,7 +980,8 @@ impl App {
                 self.pick_attachments(&ctx, id);
             }
         }
-        if (!self.selection.is_empty() || self.selected_link.is_some())
+        let anything = !self.selection.is_empty() || !self.ink_selection.is_empty();
+        if (anything || self.selected_link.is_some())
             && ui.button("Delete").on_hover_text("Del").clicked()
         {
             self.delete_selected();
@@ -1130,7 +1180,15 @@ impl App {
                 Content::Text { color, size } => Some((color, size)),
                 _ => None,
             });
-        let restyle = self.tool == Tool::Select && text.is_some();
+        let arranging = matches!(self.tool, Tool::Select | Tool::Area);
+        let restyle_text = arranging && text.is_some();
+        let ink = self
+            .ink_selection
+            .first()
+            .and_then(|i| self.board.ink.get(*i));
+        // Selected drawings take on the colour too, but have no text size.
+        let text = text.or(ink.map(|i| (i.color, self.text_size)));
+        let restyle = arranging && text.is_some();
         if let Some(style) = text.filter(|_| restyle) {
             (color, size) = style;
         }
@@ -1149,10 +1207,10 @@ impl App {
             Tool::Text => {
                 ui.add(egui::Slider::new(&mut size, 10.0..=120.0).text("Size"));
             }
-            Tool::Select if restyle => {
+            Tool::Select | Tool::Area if restyle_text => {
                 ui.add(egui::Slider::new(&mut size, 10.0..=120.0).text("Size"));
             }
-            Tool::Select => {}
+            Tool::Select | Tool::Area => {}
         }
 
         if (color, size) == before {
@@ -1163,6 +1221,13 @@ impl App {
         }
         self.text_size = size;
         if restyle {
+            if color != before.0 {
+                for i in &self.ink_selection {
+                    if let Some(ink) = self.board.ink.get_mut(*i) {
+                        *ink = ink.recolored(color);
+                    }
+                }
+            }
             let mut changed = vec![];
             for card in self
                 .board
@@ -1270,6 +1335,15 @@ impl App {
             .map(|c| c.id)
     }
 
+    /// The drawing under the pointer.
+    fn ink_at(&self, p: Pos2) -> Option<usize> {
+        let world = self.view.to_world(p);
+        let reach = 5.0 / self.view.zoom;
+        let near =
+            |ink: &Ink| ink.bounds.distance_to_pos(world) <= reach && ink.distance(world) <= reach;
+        self.board.ink.iter().rposition(near)
+    }
+
     /// The image under the pointer that a click would enlarge.
     fn image_at(&self, p: Pos2, hidden: &HashSet<CardId>) -> Option<(CardId, Option<usize>)> {
         let card = self.card_at(p, hidden)?;
@@ -1360,6 +1434,7 @@ impl App {
     /// Pen and eraser. These follow every mouse event rather than one position per
     /// frame, so fast strokes stay smooth.
     fn draw(&mut self, ui: &Ui, response: &egui::Response) {
+        self.ink_selection.clear(); // Drawings are about to be added or split.
         let radius = self.eraser_width / 2.0 / self.view.zoom;
         for event in ui.input(|i| i.events.clone()) {
             match event {
@@ -1490,7 +1565,12 @@ impl App {
             let world = self.view.to_world(p);
             match &self.drag {
                 Drag::Pan => self.view.pan += response.drag_delta(),
-                Drag::Move { start, cards } => {
+                Drag::Move { start, cards, ink } => {
+                    for (i, original) in ink {
+                        if let Some(ink) = self.board.ink.get_mut(*i) {
+                            *ink = original.moved(world - *start);
+                        }
+                    }
                     for (id, pos) in cards {
                         if let Some(card) = self.board.card_mut(*id) {
                             card.pos = *pos + (world - *start);
@@ -1562,7 +1642,7 @@ impl App {
             && let Some(image) = self.image_at(p, hidden)
         {
             self.viewer = Some(image);
-            self.selection = HashSet::from([image.0]);
+            self.select_only(image.0);
         } else if response.double_clicked()
             && let Some(p) = pointer
         {
@@ -1583,18 +1663,26 @@ impl App {
             let card = self
                 .pin_at(p, hidden)
                 .or(self.card_at(p, hidden).map(|c| c.id));
+            // Drawings lie on top of cards, but not over their pins.
+            let ink = self.ink_at(p).filter(|_| self.pin_at(p, hidden).is_none());
+            let card = card.filter(|_| ink.is_none());
             // Strings are drawn over cards, but a card is the likelier target there.
-            self.selected_link = if card.is_none() {
+            self.selected_link = if card.is_none() && ink.is_none() {
                 self.string_at(p, hidden)
             } else {
                 None
             };
-            if card.is_none() {
+            if card.is_none() && ink.is_none() {
                 self.physics
                     .push(self.view.to_world(p), 1.0 / self.view.zoom);
             }
             if !modifiers.command {
-                self.selection.clear();
+                self.clear_selection();
+            }
+            if let Some(i) = ink
+                && !self.ink_selection.remove(&i)
+            {
+                self.ink_selection.insert(i);
             }
             if let Some(id) = card {
                 if !self.selection.remove(&id) {
@@ -1611,7 +1699,10 @@ impl App {
                 .is_some_and(|c| self.resize_handle(c).contains(p));
             let icon = match &self.drag {
                 Drag::Pan | Drag::Move { .. } | Drag::Lamp { .. } => CursorIcon::Grabbing,
-                Drag::None if self.tool == Tool::Select && self.lamp_at(p).is_some() => {
+                Drag::None
+                    if matches!(self.tool, Tool::Select | Tool::Area)
+                        && self.lamp_at(p).is_some() =>
+                {
                     CursorIcon::Grab
                 }
                 Drag::Resize { .. } => CursorIcon::ResizeNwSe,
@@ -1621,6 +1712,15 @@ impl App {
                 Drag::None if self.tray_item_at(p).is_some() => CursorIcon::PointingHand,
                 Drag::None if drawing => CursorIcon::None,
                 Drag::None if self.tool == Tool::Text => CursorIcon::Text,
+                Drag::None if self.ink_at(p).is_some() => CursorIcon::Move,
+                Drag::None if self.tool == Tool::Area => {
+                    let inside = |b: Rect| b.contains(self.view.to_world(p));
+                    if self.selection_bounds().is_some_and(inside) {
+                        CursorIcon::Move
+                    } else {
+                        CursorIcon::Crosshair
+                    }
+                }
                 Drag::None if self.pin_at(p, hidden).is_some() => CursorIcon::Crosshair,
                 Drag::None if on_handle => CursorIcon::ResizeNwSe,
                 Drag::None if self.image_at(p, hidden).is_some() => CursorIcon::ZoomIn,
@@ -1647,6 +1747,22 @@ impl App {
                 offset: lamp - start,
             };
         }
+        if self.tool == Tool::Area {
+            let on_selected = self
+                .card_at(origin, hidden)
+                .is_some_and(|c| self.selection.contains(&c.id))
+                || self
+                    .ink_at(origin)
+                    .is_some_and(|i| self.ink_selection.contains(&i))
+                || self.selection_bounds().is_some_and(|b| b.contains(start));
+            if !on_selected || modifiers.command {
+                return Drag::Select {
+                    start,
+                    add: modifiers.command,
+                };
+            }
+            return self.begin_move(start, false);
+        }
         if let Some(from) = self.pin_at(origin, hidden) {
             return Drag::String { from };
         }
@@ -1659,6 +1775,13 @@ impl App {
                 size: card.size,
             };
         }
+        if let Some(i) = self.ink_at(origin) {
+            if !self.ink_selection.contains(&i) {
+                self.clear_selection();
+                self.ink_selection.insert(i);
+            }
+            return self.begin_move(start, modifiers.command);
+        }
         let Some(id) = self.card_at(origin, hidden).map(|c| c.id) else {
             return match self.frame_at(origin) {
                 Some(sides) => Drag::Frame {
@@ -1666,16 +1789,24 @@ impl App {
                     start,
                     area: self.board.area,
                 },
-                None if modifiers.shift => Drag::Select { start },
+                None if modifiers.shift => Drag::Select {
+                    start,
+                    add: modifiers.command,
+                },
                 None => Drag::Pan,
             };
         };
         if !self.selection.contains(&id) {
-            self.selection = HashSet::from([id]);
+            self.select_only(id);
             self.selected_link = None;
         }
+        self.begin_move(start, modifiers.command)
+    }
+
+    /// Picks up everything selected, and with `branches` also what hangs below it.
+    fn begin_move(&mut self, start: Pos2, branches: bool) -> Drag {
         let mut moving = self.with_collapsed_branches(self.selection.clone());
-        if modifiers.command {
+        if branches {
             for id in &self.selection {
                 moving.extend(self.board.descendants(*id));
             }
@@ -1685,6 +1816,11 @@ impl App {
         Drag::Move {
             start,
             cards: cards.map(|c| (c.id, c.pos)).collect(),
+            ink: self
+                .ink_selection
+                .iter()
+                .map(|i| (*i, self.board.ink[*i].clone()))
+                .collect(),
         }
     }
 
@@ -1709,13 +1845,17 @@ impl App {
                     None => {}
                 }
             }
-            Drag::Select { start } => {
+            Drag::Select { start, add } => {
+                if !add {
+                    self.clear_selection();
+                }
                 let area = Rect::from_two_pos(start, self.view.to_world(p));
                 let cards = self.board.cards.iter();
-                self.selection = cards
-                    .filter(|c| !hidden.contains(&c.id) && area.intersects(c.rect()))
-                    .map(|c| c.id)
-                    .collect();
+                let cards = cards.filter(|c| !hidden.contains(&c.id) && area.intersects(c.rect()));
+                self.selection.extend(cards.map(|c| c.id));
+                let ink = self.board.ink.iter().enumerate();
+                let ink = ink.filter(|(_, ink)| ink.points.iter().any(|p| area.contains(*p)));
+                self.ink_selection.extend(ink.map(|(i, _)| i));
             }
             Drag::Resize { id, .. } => self.fit_text(ctx, id),
             _ => {}
@@ -1871,8 +2011,12 @@ impl App {
             }
         }
 
-        for ink in &self.board.ink {
+        for (i, ink) in self.board.ink.iter().enumerate() {
             if self.view.rect(ink.bounds).intersects(self.canvas) {
+                if self.ink_selection.contains(&i) {
+                    let halo = SELECTED.gamma_multiply(0.45);
+                    self.paint_ink(painter, &ink.points, halo, ink.width * zoom + 8.0);
+                }
                 self.paint_ink(painter, &ink.points, ink.color, ink.width * zoom);
             }
         }
@@ -1902,6 +2046,22 @@ impl App {
             surface::paint_lamp(painter, pos, area, zoom, color);
         }
 
+        if let Some(bounds) = self.selection_bounds() {
+            let r = self.view.rect(bounds).expand(8.0);
+            let corners = [
+                r.left_top(),
+                r.right_top(),
+                r.right_bottom(),
+                r.left_bottom(),
+                r.left_top(),
+            ];
+            painter.extend(Shape::dashed_line(
+                &corners,
+                Stroke::new(1.5, SELECTED),
+                7.0,
+                5.0,
+            ));
+        }
         if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
             match self.drag {
                 _ if !self.canvas.contains(p) => {}
@@ -1919,7 +2079,7 @@ impl App {
                         self.paint_string(painter, points, STRING);
                     }
                 }
-                Drag::Select { start } => {
+                Drag::Select { start, .. } => {
                     let area = Rect::from_two_pos(self.view.to_screen(start), p);
                     painter.rect_filled(area, 0.0, SELECTED.gamma_multiply(0.15));
                     painter.rect_stroke(area, 0.0, Stroke::new(1.0, SELECTED), StrokeKind::Inside);
@@ -2120,12 +2280,6 @@ fn resized(content: &Content, size: Vec2, delta: Vec2) -> Vec2 {
             vec2(width, width * photo.y / photo.x) + border
         }
     }
-}
-
-fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
-    let ab = b - a;
-    let t = ((p - a).dot(ab) / ab.length_sq().max(f32::EPSILON)).clamp(0.0, 1.0);
-    p.distance(a + ab * t)
 }
 
 #[cfg(test)]
