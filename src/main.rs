@@ -8,6 +8,7 @@ mod export;
 mod links;
 mod photo;
 mod physics;
+mod picture;
 mod planning;
 mod surface;
 
@@ -38,16 +39,23 @@ fn main() -> eframe::Result {
     )
 }
 
-/// `whiteboard-planner export case.board out-folder`: works without opening a window.
+/// `whiteboard-planner export case.board out-folder` (or `out.png`, or `out.pdf`): works
+/// without opening a window.
 fn export_command(args: &[std::ffi::OsString]) -> i32 {
     let [file, dir] = args else {
-        eprintln!("Usage: whiteboard-planner export <file.board> <output folder>");
+        eprintln!("Usage: whiteboard-planner export <file.board> <output folder, .png or .pdf>");
         return 2;
     };
     let file = std::path::Path::new(file);
     let name = file.file_stem().unwrap_or_default().to_string_lossy();
-    let result = board::Board::load(file)
-        .and_then(|board| export::export(&board, &name, std::path::Path::new(dir)));
+    let result = board::Board::load(file).and_then(|board| {
+        let out = std::path::Path::new(dir);
+        let ending = out.extension().map(|e| e.to_string_lossy().to_lowercase());
+        match ending.as_deref() {
+            Some("png" | "pdf") => picture::export(&board, out),
+            _ => export::export(&board, &name, out),
+        }
+    });
     match result {
         Ok(path) => {
             println!("{}", path.display());

@@ -49,9 +49,19 @@ cargo run --release
 
 Boards are saved as single `.board` files (SQLite) with the original images inside.
 
+## Sharing a board
+
+"Export" in the toolbar makes a picture (PNG) or a PDF of the whole board, sharp enough to
+zoom into. From a terminal:
+
+```bash
+cargo run -- export case.board case.png
+cargo run -- export case.board case.pdf
+```
+
 ## Reading a board with Claude
 
-**Export** in the toolbar writes a folder with `board.md` (an outline of the branches,
+**Export > Text and images** writes a folder with `board.md` (an outline of the branches,
 then every card with its text, position and connections) and the images as normal files.
 The same works from a terminal, without opening a window:
 

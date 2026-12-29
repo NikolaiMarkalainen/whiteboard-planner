@@ -140,7 +140,10 @@ fn drawing(symbol: Symbol) -> Drawing {
 
 /// A line with round joints and ends.
 fn paint_stroke(painter: &Painter, points: &[Pos2], width: f32, color: Color32) {
-    painter.line(points.to_vec(), Stroke::new(width, color));
+    // Piece by piece, because a single line grows spikes at sharp corners.
+    for w in points.windows(2) {
+        painter.line_segment([w[0], w[1]], Stroke::new(width, color));
+    }
     for p in points {
         painter.circle_filled(*p, width / 2.0, color);
     }

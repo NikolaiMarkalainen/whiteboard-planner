@@ -28,6 +28,7 @@ use crate::duck::{self, Pose};
 use crate::export;
 use crate::photo;
 use crate::physics::{Key as RopeKey, Physics, Squeeze};
+use crate::picture;
 use crate::planning;
 use crate::surface::{self, Light, Surface};
 
@@ -202,6 +203,7 @@ enum Picked {
     Attachments(CardId, Vec<PathBuf>),
     Targets(CardId, Vec<PathBuf>),
     Export(PathBuf),
+    Picture(PathBuf),
 }
 
 pub struct App {
@@ -268,6 +270,8 @@ pub struct App {
     link_text: String,
     /// An open file dialog, running off the UI thread.
     dialog: Option<Receiver<Option<Picked>>>,
+    /// A picture being drawn; receives what to say about it.
+    exporting: Option<Receiver<String>>,
     confirm: Option<Leave>,
     after_save: Option<Leave>,
     quitting: bool,
@@ -321,6 +325,7 @@ impl Default for App {
             today: planning::today(),
             link_text: String::new(),
             dialog: None,
+            exporting: None,
             confirm: None,
             after_save: None,
             quitting: false,
@@ -471,6 +476,7 @@ impl App {
                 let targets = paths.iter().map(|p| p.display().to_string());
                 self.add_targets(ctx, id, targets.collect());
             }
+            Some(Picked::Picture(path)) => self.export_picture(ctx, path),
             Some(Picked::Export(folder)) => self.export_into(&folder),
             None => self.after_save = None,
         }
@@ -488,6 +494,71 @@ impl App {
                 dialog.pick_folder().await?.path().to_owned(),
             ))
         });
+    }
+
+    /// Asks where to put a picture or PDF of the board.
+    fn pick_picture(&mut self, ctx: &egui::Context, kind: &'static str, ending: &'static str) {
+        let dialog = file_dialog()
+            .add_filter(kind, &[ending])
+            .set_file_name(format!("{}.{ending}", self.name()));
+        self.pick(ctx, async move {
+            let mut path = dialog.save_file().await?.path().to_owned();
+            if path.extension().is_none() && !path.with_extension(ending).exists() {
+                path.set_extension(ending);
+            }
+            Some(Picked::Picture(path))
+        });
+    }
+
+    /// Draws the picture in the background, since a large one takes a few seconds.
+    fn export_picture(&mut self, ctx: &egui::Context, path: PathBuf) {
+        self.status = "Drawing the picture...".into();
+        let (tx, rx) = channel();
+        let (board, ctx) = (self.board.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let result = picture::export(&board, &path);
+            let _ = tx.send(match result {
+                Ok(path) => format!("Exported {}", path.display()),
+                Err(e) => format!("Couldn't export {}: {e}", path.display()),
+            });
+            ctx.request_repaint();
+        });
+        self.exporting = Some(rx);
+    }
+
+    fn poll_export(&mut self) {
+        let Some(rx) = &self.exporting else { return };
+        self.status = match rx.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => "The picture couldn't be drawn".into(),
+            Ok(status) => status,
+        };
+        self.exporting = None;
+    }
+
+    pub fn with_board(board: Board) -> Self {
+        let mut app = Self::default();
+        app.replace_board(board, None);
+        app
+    }
+
+    /// Draws only the board, with `corner` in the top left corner of the screen.
+    pub fn pose(&mut self, ui: &mut Ui, screen: Rect, corner: Pos2, zoom: f32) {
+        self.canvas = screen;
+        self.view = View {
+            pan: -corner.to_vec2() * zoom,
+            zoom,
+        };
+        // No hints for whoever is using the mouse.
+        self.tool = Tool::Pen;
+        let hidden = self.board.hidden();
+        // Until the strings hang still.
+        for _ in 0..240 {
+            self.simulate(ui, &hidden);
+        }
+        self.render_duck(ui.ctx());
+        let painter = ui.ctx().layer_painter(egui::LayerId::background());
+        self.paint(&painter, None, &hidden);
     }
 
     fn export_into(&mut self, folder: &Path) {
@@ -754,7 +825,8 @@ impl App {
         ids
     }
 
-    fn fit(&mut self) {
+    /// The board with its frame, lamp and duck.
+    pub fn extent(&self) -> Rect {
         let mut bounds = self.board.area.expand(surface::FRAME);
         if !surface::tray_items(self.board.area, self.board.material).is_empty() {
             bounds.max.y += surface::TRAY;
@@ -768,6 +840,11 @@ impl App {
             let size = Vec2::splat(surface::DUCK * 2.0);
             bounds = bounds.union(Rect::from_center_size(duck, size));
         }
+        bounds
+    }
+
+    fn fit(&mut self) {
+        let bounds = self.extent();
         let scale = self.canvas.shrink(14.0).size() / bounds.size();
         self.view.zoom = scale.min_elem().clamp(*ZOOM_RANGE.start(), 1.5);
         self.view.pan = self.canvas.center().to_vec2() - bounds.center().to_vec2() * self.view.zoom;
@@ -779,6 +856,7 @@ impl App {
     pub fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.poll_dialog(&ctx);
+        self.poll_export();
         self.today = planning::today();
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.dirty() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -1004,10 +1082,21 @@ impl App {
         if ui.button("Save as").on_hover_text("Ctrl+Shift+S").clicked() {
             self.save_as(&ctx);
         }
-        let hint = "Markdown and image files that Claude can read";
-        if ui.button("Export").on_hover_text(hint).clicked() {
-            self.export(&ctx);
-        }
+        menu(ui, Button::new("Export"), |ui| {
+            if ui.button("Picture (PNG)").clicked() {
+                self.pick_picture(&ctx, "Picture", "png");
+                ui.close();
+            }
+            if ui.button("PDF").clicked() {
+                self.pick_picture(&ctx, "PDF", "pdf");
+                ui.close();
+            }
+            let hint = "Markdown and image files that Claude can read";
+            if ui.button("Text and images").on_hover_text(hint).clicked() {
+                self.export(&ctx);
+                ui.close();
+            }
+        });
         ui.separator();
         if ui
             .button("Add note")
@@ -1460,7 +1549,8 @@ impl App {
         let hidden = self.board.hidden();
         self.simulate(ui, &hidden);
         self.render_duck(ui.ctx());
-        self.paint(ui, &hidden);
+        let pointer = ui.input(|i| i.pointer.latest_pos());
+        self.paint(ui.painter(), pointer, &hidden);
         self.editor(ui, &hidden);
     }
 
@@ -1629,12 +1719,12 @@ impl App {
         ui.ctx().request_repaint_after(next);
     }
 
-    fn paint_snore(&self, ui: &Ui, painter: &egui::Painter) {
+    fn paint_snore(&self, painter: &egui::Painter) {
         let (Some(duck), true) = (self.duck(), self.sleep == 1.0) else {
             return;
         };
         let zoom = self.view.zoom;
-        let time = ui.input(|i| i.time) / BREATH;
+        let time = painter.ctx().input(|i| i.time) / BREATH;
         for i in 0..3 {
             let t = (time + i as f64 / 3.0).fract() as f32;
             let sway = (t * 7.0 + i as f32).sin() * 0.05;
@@ -1693,12 +1783,12 @@ impl App {
         }
     }
 
-    fn paint_duck(&self, ui: &Ui, painter: &egui::Painter, shadow: bool) {
+    fn paint_duck(&self, painter: &egui::Painter, shadow: bool) {
         let (Some(duck), Some((_, picture))) = (self.duck(), &self.duck_picture) else {
             return;
         };
         let (center, zoom) = (self.view.to_screen(duck), self.view.zoom);
-        let phase = ui.input(|i| i.time) / BREATH * std::f64::consts::TAU;
+        let phase = painter.ctx().input(|i| i.time) / BREATH * std::f64::consts::TAU;
         let breath = 0.012 * (1.0 - phase.cos() as f32) * self.sleep;
         let picture = picture.id();
         if shadow {
@@ -1710,11 +1800,11 @@ impl App {
         }
     }
 
-    fn paint_squeak(&self, ui: &Ui, painter: &egui::Painter) {
+    fn paint_squeak(&self, painter: &egui::Painter) {
         let (Some(duck), Some(start)) = (self.duck(), self.squeaked) else {
             return;
         };
-        let t = ((ui.input(|i| i.time) - start) / SQUEAK_TIME) as f32;
+        let t = ((painter.ctx().input(|i| i.time) - start) / SQUEAK_TIME) as f32;
         if t >= 1.0 {
             return;
         }
@@ -2286,8 +2376,7 @@ impl App {
         }
     }
 
-    fn paint(&mut self, ui: &Ui, hidden: &HashSet<CardId>) {
-        let painter = ui.painter();
+    fn paint(&mut self, painter: &egui::Painter, pointer: Option<Pos2>, hidden: &HashSet<CardId>) {
         let zoom = self.view.zoom;
         let area = self.view.rect(self.board.area);
         let light = self.light();
@@ -2308,7 +2397,6 @@ impl App {
             light,
         );
         surface::paint_frame(painter, area, zoom, self.board.material, light);
-        let pointer = ui.input(|i| i.pointer.hover_pos());
         let grabbed = match self.drag {
             Drag::Frame { sides, .. } => Some(sides),
             Drag::None if self.tool == Tool::Select => pointer
@@ -2357,7 +2445,7 @@ impl App {
                 Content::Image(data) => {
                     surface::paint_photo_card(painter, rect, zoom, lifted, light);
                     let area = self.view.rect(photo_rect(card));
-                    let texture = self.textures.get(ui.ctx(), data);
+                    let texture = self.textures.get(painter.ctx(), data);
                     match texture {
                         Some(texture) => {
                             let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
@@ -2385,7 +2473,7 @@ impl App {
                 let shadow = backing.translate(vec2(1.0, 2.0) * zoom);
                 painter.rect_filled(shadow, 2.0 * zoom, Color32::from_black_alpha(70));
                 painter.rect_filled(backing, 1.5 * zoom, Color32::WHITE);
-                if let Some(texture) = self.textures.get(ui.ctx(), data) {
+                if let Some(texture) = self.textures.get(painter.ctx(), data) {
                     // Crop to a square around the middle.
                     let size = texture.resolution_vec2();
                     let part = Vec2::splat(size.min_elem()) / size;
@@ -2444,7 +2532,7 @@ impl App {
                 surface::paint_pin(painter, pin, self.pin_radius(), light);
             }
         }
-        self.paint_duck(ui, painter, true);
+        self.paint_duck(painter, true);
         let lamp = self
             .board
             .lamp
@@ -2452,13 +2540,13 @@ impl App {
         if let Some((pos, color)) = lamp {
             surface::paint_lamplight(painter, self.canvas, pos, zoom, color, area);
         }
-        self.paint_duck(ui, painter, false);
+        self.paint_duck(painter, false);
         if let Some((pos, color)) = lamp {
             surface::paint_lamp(painter, pos, area, zoom, color);
         }
         self.paint_found(painter, hidden);
-        self.paint_squeak(ui, painter);
-        self.paint_snore(ui, painter);
+        self.paint_squeak(painter);
+        self.paint_snore(painter);
 
         if let Some(bounds) = self.selection_bounds() {
             let r = self.view.rect(bounds).expand(8.0);
@@ -2476,7 +2564,7 @@ impl App {
                 5.0,
             ));
         }
-        if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
+        if let Some(p) = pointer {
             match self.drag {
                 _ if !self.canvas.contains(p) => {}
                 Drag::None | Drag::Draw { .. } if self.tool == Tool::Pen => {

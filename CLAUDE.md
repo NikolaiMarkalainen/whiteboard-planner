@@ -11,6 +11,9 @@ and any images it links to:
 cargo run -- export <file.board> <output folder>
 ```
 
+To see what the board looks like, export it to a `.png` instead. The same command makes a
+`.pdf`. Both need a graphics driver, but no window.
+
 ## Code
 
 - `src/board.rs`: cards, strings, and the file format. Bump `FORMAT_VERSION` when the
@@ -27,7 +30,8 @@ cargo run -- export <file.board> <output folder>
 - `src/duck.rs`: the rubber duck, a smooth 3D model, ray-marched to a texture.
 - `src/surface.rs`: board textures, frame, paper, pins, thread and shadows.
 - `src/physics.rs`: how strings swing and the duck squashes. Visual only; never saved or undone.
-- `src/export.rs`: Markdown export.
+- `src/export.rs`: Markdown export. `src/picture.rs`: PNG and PDF, drawn off screen by a
+  second `App`.
 - `src/photo.rs`: image decoding, clipboard images, copied file paths.
 - `src/app_tests.rs`: drives the real UI with simulated input, without a window.
 
