@@ -19,9 +19,9 @@ use crate::photo;
 use crate::physics::{Key as RopeKey, Physics};
 use crate::surface::{self, Surface};
 
-const NOTE_SIZE: Vec2 = vec2(200.0, 130.0);
+const NOTE_SIZE: Vec2 = vec2(180.0, 180.0);
 const PHOTO_WIDTH: f32 = 260.0;
-const NOTE_PADDING: Vec2 = vec2(12.0, 18.0);
+const NOTE_PADDING: Vec2 = vec2(14.0, 30.0);
 const TEXT_PADDING: Vec2 = vec2(6.0, 12.0);
 const TEXT_WIDTH: f32 = 280.0;
 const FONT_SIZE: f32 = 16.0;
@@ -32,11 +32,11 @@ const STRING: Color32 = Color32::from_rgb(190, 24, 32);
 const SELECTED: Color32 = Color32::from_rgb(40, 120, 240);
 const INK: Color32 = Color32::from_rgb(35, 32, 28);
 const NOTE_COLORS: [Color32; 5] = [
-    Color32::from_rgb(253, 236, 140),
-    Color32::from_rgb(250, 190, 200),
-    Color32::from_rgb(180, 220, 250),
-    Color32::from_rgb(195, 232, 175),
-    Color32::from_rgb(248, 244, 234),
+    Color32::from_rgb(255, 226, 92),
+    Color32::from_rgb(255, 160, 188),
+    Color32::from_rgb(132, 208, 250),
+    Color32::from_rgb(172, 228, 126),
+    Color32::from_rgb(250, 248, 240),
 ];
 
 const PEN_COLORS: [Color32; 8] = [
@@ -1267,20 +1267,17 @@ impl App {
                 continue;
             }
             let radius = 2.0 * zoom;
-            if !matches!(card.content, Content::Text { .. }) {
-                surface::paint_shadow(painter, rect, zoom, moving.contains(&card.id));
-            }
+            let lifted = moving.contains(&card.id);
             let editing = self.editing.is_some_and(|(id, _)| id == card.id);
             let text_area = self.view.rect(text_rect(card));
             match &card.content {
                 Content::Note { color } => {
                     let fill = NOTE_COLORS[*color as usize % NOTE_COLORS.len()];
-                    self.surface.paint_paper(painter, rect, fill, zoom);
+                    surface::paint_note(painter, rect, fill, zoom, lifted);
                 }
                 Content::Text { .. } => {}
                 Content::Image(data) => {
-                    let paper = Color32::from_rgb(244, 243, 238);
-                    self.surface.paint_paper(painter, rect, paper, zoom);
+                    surface::paint_photo_card(painter, rect, zoom, lifted);
                     let mut area = card.rect().shrink(PHOTO_BORDER);
                     area.max.y = card.rect().max.y - PHOTO_CAPTION;
                     let area = self.view.rect(area);

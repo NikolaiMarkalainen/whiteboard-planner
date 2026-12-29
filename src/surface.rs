@@ -14,13 +14,14 @@ const SIDE: usize = 512;
 const TILE: f32 = 420.0;
 /// Width of the wooden frame in board units.
 pub const FRAME: f32 = 22.0;
+/// Height of the glued strip of a sticky note in board units.
+const NOTE_STRIP: f32 = 24.0;
 
 #[derive(Default)]
 pub struct Surface {
     /// Brightness of each texture pixel, before the board colour is applied.
     shades: HashMap<Material, Vec<f32>>,
     board: Option<(Material, Color32, TextureHandle)>,
-    paper: Option<TextureHandle>,
 }
 
 impl Surface {
@@ -97,26 +98,76 @@ impl Surface {
         let (dusk, between) = (Color32::from_black_alpha(dusk), Color32::from_black_alpha(between));
         quad(painter, corners(area), [glow, between, dusk, between]);
     }
+}
 
-    /// Paper with a soft top-to-bottom shade, visible fibres and a lit upper edge.
-    pub fn paint_paper(&mut self, painter: &Painter, rect: Rect, color: Color32, zoom: f32) {
-        let top = color.lerp_to_gamma(Color32::WHITE, 0.18);
-        let bottom = color.lerp_to_gamma(Color32::BLACK, 0.09);
-        quad(painter, corners(rect), [top, top, bottom, bottom]);
-        let paper = self.paper.get_or_insert_with(|| {
-            let grain = shades(Material::Felt).into_iter().map(|shade| {
-                let depth = ((shade - 1.0).abs() * 110.0) as u8;
-                if shade > 1.0 { Color32::from_white_alpha(depth) } else { Color32::from_black_alpha(depth) }
-            });
-            load(painter.ctx(), "paper", ColorImage::new([SIDE, SIDE], grain.collect()))
-        });
-        let uv = Rect::from_min_size(Pos2::ZERO, rect.size() / (TILE * zoom));
-        painter.image(paper.id(), rect, uv, Color32::WHITE);
-        let edge = Stroke::new((1.2 * zoom).clamp(0.5, 2.0), Color32::from_white_alpha(110));
-        painter.line_segment([rect.left_top(), rect.right_top()], edge);
-        let edge = Stroke::new(edge.width, Color32::from_black_alpha(45));
-        painter.line_segment([rect.left_bottom(), rect.right_bottom()], edge);
+/// A sticky note: glued along the top, with the bottom corners curling off the board.
+pub fn paint_note(painter: &Painter, rect: Rect, color: Color32, zoom: f32, lifted: bool) {
+    paint_shadow(painter, rect.with_max_y(rect.max.y - 6.0 * zoom), zoom, lifted);
+    // The shadow deepens under the curl, mostly at the right.
+    let size = |v: f32| (v * zoom).clamp(1.0, 100.0);
+    let under = Rect::from_min_max(
+        pos2(rect.min.x + 10.0 * zoom, rect.max.y - 30.0 * zoom),
+        pos2(rect.max.x - 5.0 * zoom, rect.max.y - 3.0 * zoom),
+    );
+    let shadow = egui::Shadow {
+        offset: [size(3.0) as i8, size(6.0) as i8],
+        blur: size(9.0) as u8,
+        spread: 0,
+        color: Color32::from_black_alpha(80),
+    };
+    painter.add(shadow.as_shape(under, 0.0));
+
+    let shade = |amount: f32| match amount > 0.0 {
+        true => color.lerp_to_gamma(Color32::WHITE, amount),
+        false => color.lerp_to_gamma(Color32::BLACK, -amount),
+    };
+    let strip = (NOTE_STRIP * zoom / rect.height()).min(0.5);
+    // Height down the note, and how light it is there: a darker glue strip, flat
+    // paper, then a bend that turns the bottom edge towards the light.
+    let rows = [
+        (0.0, -0.05),
+        (strip, -0.05),
+        (strip, 0.10),
+        (0.70, 0.0),
+        (0.88, -0.035),
+        (1.0, 0.20),
+    ];
+    const COLUMNS: u32 = 20;
+    let mut mesh = Mesh::default();
+    let mut bottom = vec![];
+    for (down, light) in rows {
+        for column in 0..=COLUMNS {
+            let t = column as f32 / COLUMNS as f32;
+            let curl = 7.0 * t.powi(4) + 3.0 * (1.0 - t).powi(4);
+            let y = rect.min.y + rect.height() * down - curl * zoom * down.powi(6);
+            let p = pos2(rect.min.x + rect.width() * t, y);
+            // The bend fades out towards the middle, where the paper lies flatter.
+            let bend = if down > 0.7 { 0.4 + 0.6 * (2.0 * t - 1.0).abs() } else { 1.0 };
+            mesh.colored_vertex(p, shade(light * bend));
+            if down == 1.0 {
+                bottom.push(p);
+            }
+        }
     }
+    for row in 0..rows.len() as u32 - 1 {
+        for column in 0..COLUMNS {
+            let i = row * (COLUMNS + 1) + column;
+            mesh.add_triangle(i, i + 1, i + COLUMNS + 1);
+            mesh.add_triangle(i + 1, i + COLUMNS + 1, i + COLUMNS + 2);
+        }
+    }
+    painter.add(Shape::mesh(mesh));
+    // Smooths the curved edge, which plain triangles would leave jagged.
+    painter.line(bottom, Stroke::new(1.0, shade(0.12)));
+}
+
+/// The white card around a photo.
+pub fn paint_photo_card(painter: &Painter, rect: Rect, zoom: f32, lifted: bool) {
+    paint_shadow(painter, rect, zoom, lifted);
+    let radius = 2.5 * zoom;
+    painter.rect_filled(rect, radius, Color32::from_rgb(253, 253, 251));
+    let edge = Stroke::new(1.0, Color32::from_black_alpha(28));
+    painter.rect_stroke(rect, radius, edge, egui::StrokeKind::Inside);
 }
 
 fn load(ctx: &egui::Context, name: &str, image: ColorImage) -> TextureHandle {
@@ -160,7 +211,7 @@ pub fn paint_frame(painter: &Painter, inner: Rect, zoom: f32, material: Material
     ring(ridge, inner, [up(0.0, -0.45), up(0.2, 0.05), up(0.26, 0.08), up(-0.05, -0.4)]);
 }
 
-pub fn paint_shadow(painter: &Painter, rect: Rect, zoom: f32, lifted: bool) {
+fn paint_shadow(painter: &Painter, rect: Rect, zoom: f32, lifted: bool) {
     let (drop, blur, alpha) = if lifted { (13.0, 24.0, 95) } else { (4.0, 10.0, 120) };
     let size = |v: f32| (v * zoom).clamp(1.0, 100.0);
     let shadow = egui::Shadow {

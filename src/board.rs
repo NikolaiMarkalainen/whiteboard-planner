@@ -45,7 +45,7 @@ impl Card {
 
     /// Where strings attach.
     pub fn pin(&self) -> Pos2 {
-        pos2(self.pos.x + self.size.x / 2.0, self.pos.y + 7.0)
+        pos2(self.pos.x + self.size.x / 2.0, self.pos.y + 11.0)
     }
 }
 
