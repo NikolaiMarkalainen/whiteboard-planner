@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::Duration;
 
 use eframe::egui::{
     self, Align2, Button, Color32, CursorIcon, FontId, Key, KeyboardShortcut, Modifiers,
@@ -38,6 +39,10 @@ const THUMB: f32 = 46.0;
 const THUMB_GAP: f32 = 7.0;
 /// Seconds that "Squeak!" floats up from the duck.
 const SQUEAK_TIME: f64 = 0.9;
+/// Seconds the duck is left alone before it dozes off.
+const SLEEPY_AFTER: f64 = 30.0;
+/// Seconds per breath while it sleeps.
+const BREATH: f64 = 4.0;
 const LIGHT_COLORS: [Color32; 10] = [
     Color32::from_rgb(255, 214, 150),
     Color32::from_rgb(255, 172, 84),
@@ -118,6 +123,7 @@ impl View {
 struct DuckPicture {
     size: usize,
     squeeze: f32,
+    sleep: f32,
     pose: Pose,
     light: duck::Vec3,
 }
@@ -225,6 +231,10 @@ pub struct App {
     squeeze: Squeeze,
     /// The latest picture of the duck, and what it was drawn for.
     duck_picture: Option<(DuckPicture, TextureHandle)>,
+    /// When the duck was last touched.
+    duck_touched: Option<f64>,
+    /// How sound asleep the duck is, from 0 to 1.
+    sleep: f32,
     /// When the duck last squeaked.
     squeaked: Option<f64>,
     /// Colour the lamp gets when it is switched on.
@@ -275,6 +285,8 @@ impl Default for App {
             squeeze: Squeeze::default(),
             duck_picture: None,
             squeaked: None,
+            duck_touched: None,
+            sleep: 0.0,
             lamp_color: LIGHT_COLORS[0],
             viewer: None,
             textures: Textures::default(),
@@ -1484,6 +1496,7 @@ impl App {
             && response.is_pointer_button_down_on()
             && origin.is_some_and(|p| self.duck_at(p).is_some());
         let held = pressed || matches!(self.drag, Drag::Duck { .. });
+        self.doze(ui, held || matches!(self.drag, Drag::Turn { .. }));
         if held && self.squeeze.amount < 0.3 && self.squeaked.is_none_or(|t| time - t > 0.3) {
             self.squeaked = Some(time);
         }
@@ -1496,19 +1509,71 @@ impl App {
         }
     }
 
+    /// Lets the duck fall asleep when nobody touches it, and wakes it up when they do.
+    fn doze(&mut self, ui: &Ui, touched: bool) {
+        if self.board.duck.is_none() {
+            (self.duck_touched, self.sleep) = (None, 0.0);
+            return;
+        }
+        let (time, dt, focused) = ui.input(|i| (i.time, i.stable_dt.min(0.05), i.focused));
+        if touched {
+            self.duck_touched = Some(time);
+        }
+        let left = SLEEPY_AFTER - (time - *self.duck_touched.get_or_insert(time));
+        self.sleep = match left > 0.0 {
+            true => (self.sleep - dt * 5.0).max(0.0),
+            false => (self.sleep + dt * 0.5).min(1.0),
+        };
+        let next = if self.sleep.fract() != 0.0 {
+            Duration::ZERO
+        } else if left > 0.0 {
+            Duration::from_secs_f64(left)
+        } else if focused {
+            // Breathing is slow, so a few frames are plenty.
+            Duration::from_millis(80)
+        } else {
+            return;
+        };
+        ui.ctx().request_repaint_after(next);
+    }
+
+    fn paint_snore(&self, ui: &Ui, painter: &egui::Painter) {
+        let (Some(duck), true) = (self.duck(), self.sleep == 1.0) else {
+            return;
+        };
+        let zoom = self.view.zoom;
+        let time = ui.input(|i| i.time) / BREATH;
+        for i in 0..3 {
+            let t = (time + i as f64 / 3.0).fract() as f32;
+            let sway = (t * 7.0 + i as f32).sin() * 0.05;
+            let offset = vec2(0.42 + 0.45 * t + sway, -0.75 - 0.6 * t) * surface::DUCK;
+            let font = FontId::proportional((14.0 + 20.0 * t) * zoom);
+            let fade = (t * 5.0).min(1.0) * (1.0 - t);
+            let p = self.view.to_screen(duck) + offset * zoom;
+            let shade = Color32::from_black_alpha(150).gamma_multiply(fade);
+            let color = Color32::from_rgb(190, 215, 255).gamma_multiply(fade);
+            let below = p + Vec2::splat(1.5);
+            painter.text(below, Align2::CENTER_CENTER, "z", font.clone(), shade);
+            painter.text(p, Align2::CENTER_CENTER, "z", font, color);
+        }
+    }
+
     /// Draws the duck again if it was squeezed, or the light or zoom changed.
     fn render_duck(&mut self, ctx: &egui::Context) {
         let (Some(duck), Some(Duck { pose, .. })) = (self.duck(), self.board.duck) else {
             return;
         };
         // Finer than the screen, but coarser while it moves and is drawn every frame.
-        let resting = matches!(self.drag, Drag::None) && self.squeeze.amount.fract() == 0.0;
+        let changing = self.squeeze.amount.fract() != 0.0 || self.sleep.fract() != 0.0;
+        let resting = matches!(self.drag, Drag::None) && !changing;
         let detail = if resting { 1.4 } else { 0.75 };
         let points = 2.0 * duck::EXTENT * surface::DUCK * self.view.zoom;
         let pixels = (points * ctx.pixels_per_point() * detail / 16.0).ceil() as usize * 16;
         let picture = DuckPicture {
             size: pixels.clamp(32, if resting { 512 } else { 256 }),
             squeeze: self.squeeze.amount,
+            // Eases in and out.
+            sleep: self.sleep * self.sleep * (3.0 - 2.0 * self.sleep),
             pose,
             light: surface::light_on_duck(self.view.to_screen(duck), self.light()),
         };
@@ -1519,7 +1584,13 @@ impl App {
         {
             return;
         }
-        let image = duck::render(picture.size, picture.squeeze, pose, picture.light);
+        let image = duck::render(
+            picture.size,
+            picture.squeeze,
+            picture.sleep,
+            pose,
+            picture.light,
+        );
         let options = egui::TextureOptions::LINEAR;
         match &mut self.duck_picture {
             Some((last, texture)) => {
@@ -1530,13 +1601,15 @@ impl App {
         }
     }
 
-    fn paint_duck(&self, painter: &egui::Painter) {
+    fn paint_duck(&self, ui: &Ui, painter: &egui::Painter) {
         let Some((_, picture)) = &self.duck_picture else {
             return;
         };
         let Some(duck) = self.duck() else { return };
         let (center, zoom) = (self.view.to_screen(duck), self.view.zoom);
-        surface::paint_duck(painter, center, zoom, self.light(), picture.id());
+        let phase = ui.input(|i| i.time) / BREATH * std::f64::consts::TAU;
+        let breath = 0.012 * (1.0 - phase.cos() as f32) * self.sleep;
+        surface::paint_duck(painter, center, zoom, self.light(), breath, picture.id());
     }
 
     fn paint_squeak(&self, ui: &Ui, painter: &egui::Painter) {
@@ -2246,13 +2319,14 @@ impl App {
                 surface::paint_pin(painter, pin, self.pin_radius(), light);
             }
         }
-        self.paint_duck(painter);
+        self.paint_duck(ui, painter);
         if let Some(Lamp { pos, color, .. }) = self.board.lamp {
             let pos = self.view.to_screen(pos);
             surface::paint_lamplight(painter, self.canvas, pos, zoom, color, area);
             surface::paint_lamp(painter, pos, area, zoom, color);
         }
         self.paint_squeak(ui, painter);
+        self.paint_snore(ui, painter);
 
         if let Some(bounds) = self.selection_bounds() {
             let r = self.view.rect(bounds).expand(8.0);

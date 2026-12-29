@@ -428,6 +428,31 @@ fn right_drag_turns_the_duck_and_nothing_else() {
 }
 
 #[test]
+fn duck_dozes_off_when_left_alone_and_wakes_when_touched() {
+    let mut h = Harness::new();
+    h.key(Key::Q, Modifiers::NONE);
+    let duck = h.app.board.duck.as_mut().unwrap();
+    (duck.pos, duck.perched) = (pos2(100.0, 100.0), false);
+    let p = h.app.view.to_screen(pos2(100.0, 100.0));
+    h.single_click(p);
+    let board = h.app.board.clone();
+    h.time += 20.0;
+    h.frame(vec![]);
+    assert_eq!(h.app.sleep, 0.0);
+    h.time += 15.0;
+    h.settle();
+    assert_eq!(h.app.sleep, 1.0);
+    h.frame(vec![h.button(p, true)]);
+    for _ in 0..20 {
+        h.frame(vec![]);
+    }
+    h.frame(vec![h.button(p, false)]);
+    assert_eq!(h.app.sleep, 0.0);
+    // None of that is a change to the board.
+    assert_eq!(h.app.board, board);
+}
+
+#[test]
 fn zoom_keeps_the_point_under_the_cursor() {
     let mut view = View {
         pan: vec2(30.0, -20.0),

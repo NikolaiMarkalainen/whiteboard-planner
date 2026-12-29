@@ -698,10 +698,19 @@ pub fn light_on_duck(center: Pos2, light: Light) -> Vec3 {
     Vec3(round(towards.x * 0.85), round(-towards.y * 0.85), 0.75)
 }
 
-/// The duck's shadow, and the picture of it made by `duck::render`.
-pub fn paint_duck(painter: &Painter, center: Pos2, zoom: f32, light: Light, duck: TextureId) {
+/// The duck's shadow, and the picture of it made by `duck::render`. `breath` makes it a
+/// little taller, from its feet up.
+pub fn paint_duck(
+    painter: &Painter,
+    center: Pos2,
+    zoom: f32,
+    light: Light,
+    breath: f32,
+    duck: TextureId,
+) {
     let unit = DUCK * zoom;
-    let rect = Rect::from_center_size(center, Vec2::splat(2.0 * EXTENT * unit));
+    let mut rect = Rect::from_center_size(center, Vec2::splat(2.0 * EXTENT * unit));
+    rect.min.y -= breath * rect.height();
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     // Its own outline in black, blurred by spreading copies of it around.
     let shadow = light.cast(center, 0.08, vec2(11.0, 13.0) * zoom);

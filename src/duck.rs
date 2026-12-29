@@ -95,25 +95,47 @@ fn rod(p: Vec3, a: Vec3, b: Vec3, thick_a: f32, thick_b: f32) -> f32 {
 }
 
 /// The duck before it is squashed, turned or lit, moulded in one piece like a real one.
-/// `held` runs from 0 to 1 as it is squeezed.
 #[derive(Clone, Copy)]
 struct Model {
+    /// From 0 to 1 as it is squeezed.
     held: f32,
+    /// From 0, wide awake, to 1, fast asleep.
+    sleep: f32,
 }
 
 impl Model {
+    /// To where a point on the head would be if it were held up. Asleep, the head sinks
+    /// into the body and nods.
+    fn head_up(self, p: Vec3) -> Vec3 {
+        let neck = Vec3(0.0, 0.2, 0.15);
+        let p = p + Vec3(0.0, 0.22, 0.05) * self.sleep - neck;
+        let (sin, cos) = (0.26 * self.sleep).sin_cos();
+        Vec3(p.0, p.1 * cos + p.2 * sin, p.2 * cos - p.1 * sin) + neck
+    }
+
     fn body(self, p: Vec3) -> f32 {
         // Left and right are the same.
         let side = Vec3(p.0.abs(), p.1, p.2);
-        let belly = ellipsoid(p, Vec3(0.0, -0.31, -0.03), Vec3(0.66, 0.47, 0.76));
-        let head = ellipsoid(p, Vec3(0.0, 0.45, 0.2), Vec3(0.42, 0.43, 0.42));
+        let belly = ellipsoid(
+            p,
+            Vec3(0.0, -0.31, -0.03),
+            Vec3(0.66, 0.47, 0.76) + Vec3(0.04, 0.0, 0.03) * self.sleep,
+        );
+        let up = self.head_up(p);
+        let head = ellipsoid(up, Vec3(0.0, 0.45, 0.2), Vec3(0.42, 0.43, 0.42));
         // The tail sweeps up to a rounded point.
         let raised = Vec3(p.0, p.1 + 0.8 * (p.2 + 0.6), p.2);
         let tail = ellipsoid(raised, Vec3(0.0, -0.08, -0.6), Vec3(0.25, 0.18, 0.37)) * 0.75;
         // The back of the wing sweeps up.
         let swept = Vec3(side.0, side.1 + 0.28 * (side.2 + 0.1), side.2);
         let wing = ellipsoid(swept, Vec3(0.55, -0.25, -0.12), Vec3(0.12, 0.17, 0.36));
-        let tuft = rod(p, Vec3(0.0, 0.82, 0.18), Vec3(0.0, 0.885, 0.1), 0.09, 0.065);
+        let tuft = rod(
+            up,
+            Vec3(0.0, 0.82, 0.18),
+            Vec3(0.0, 0.885, 0.1),
+            0.09,
+            0.065,
+        );
         let shape = blend(blend(belly, tail, 0.25), head, 0.24);
         let shape = blend(blend(shape, wing, 0.09), tuft, 0.1);
         // Cut flat underneath, with a rounded edge.
@@ -122,14 +144,15 @@ impl Model {
 
     /// Distance to the bill, and whether that is the inside of the mouth.
     fn bill(self, p: Vec3) -> (f32, bool) {
-        let gape = 0.05 * self.held;
+        let p = self.head_up(p);
+        let gape = 0.05 * self.held - 0.022 * self.sleep;
         let out = (p.2 - 0.6).max(0.0);
         // The upper half arches over, the lower is a scoop, and both curl at the tip.
         let bent = Vec3(p.0, p.1 + 0.9 * p.0 * p.0 - 1.3 * out * out, p.2);
         let upper = ellipsoid(bent, Vec3(0.0, 0.45 + gape, 0.58), Vec3(0.31, 0.065, 0.3));
         let bent = Vec3(p.0, p.1 - 1.0 * p.0 * p.0 + 0.5 * out * out, p.2);
         let lower = ellipsoid(bent, Vec3(0.0, 0.265 - gape, 0.55), Vec3(0.29, 0.06, 0.25));
-        let inside = Vec3(0.23, 0.085 + gape, 0.17);
+        let inside = Vec3(0.23, 0.085 + gape + 0.02 * self.sleep, 0.17);
         let mouth = ellipsoid(p, Vec3(0.0, 0.36, 0.52), inside);
         let bill = blend(upper, lower, 0.05);
         (mouth.min(bill), mouth < bill)
@@ -141,7 +164,7 @@ impl Model {
 
     /// Never too long, and quicker: away from the bill, a ball around it will do.
     fn rough_distance(self, p: Vec3) -> f32 {
-        let ball = length(p - Vec3(0.0, 0.36, 0.6)) - 0.45;
+        let ball = length(self.head_up(p) - Vec3(0.0, 0.36, 0.6)) - 0.45;
         match ball > 0.15 {
             true => self.body(p).min(ball),
             false => self.distance(p),
@@ -165,13 +188,18 @@ impl Model {
     /// Colour in shadow and in light from 0 to 1, and how shiny it is.
     fn paint(self, p: Vec3) -> (Vec3, Vec3, f32) {
         let (bill, mouth) = self.bill(p);
-        if bill < self.body(p) {
+        // With the head tucked in, the chest reaches in between the two halves.
+        let between = Vec3(0.26, 0.09, 0.26);
+        let tucked = ellipsoid(self.head_up(p), Vec3(0.0, 0.36, 0.6), between) < 0.0;
+        let mouth = mouth || (tucked && bill > 0.004);
+        if bill < self.body(p) || (tucked && self.sleep > 0.0) {
             return match mouth {
                 true => (Vec3(0.24, 0.03, 0.02), Vec3(0.60, 0.13, 0.06), 0.3),
                 false => (Vec3(0.62, 0.13, 0.04), Vec3(0.98, 0.40, 0.13), 1.0),
             };
         }
         let yellow = (Vec3(0.70, 0.39, 0.03), Vec3(1.0, 0.83, 0.20), 0.45);
+        let p = self.head_up(p);
         if p.2 < 0.25 || p.1 < 0.35 {
             return yellow;
         }
@@ -198,7 +226,22 @@ impl Model {
         let paper = (Vec3(0.66, 0.64, 0.62), Vec3(1.0, 1.0, 0.98));
         let eye = layer(yellow, paper.0, paper.1, white);
         let eye = layer(eye, Vec3(0.01, 0.01, 0.01), Vec3(0.07, 0.06, 0.06), black);
-        layer(eye, paper.0, paper.1, glint)
+        let eye = layer(eye, paper.0, paper.1, glint);
+        if self.sleep == 0.0 {
+            return eye;
+        }
+        // The lid comes down from above and ends in a gentle curve.
+        let across = (p.0.abs() - 0.213) / 0.085;
+        let curve = 0.045 * across * across * self.sleep.powi(4);
+        // Halfway, the outer corners droop.
+        let droop = 0.13 * across * self.sleep * (1.0 - self.sleep);
+        let lid = y + 0.12 - 0.19 * self.sleep + curve - droop;
+        let soft = |v: f32| (v / 0.012 + 0.5).clamp(0.0, 1.0);
+        let shut = (self.sleep * 5.0 - 4.0).max(0.0);
+        let lidded = layer(eye, yellow.0, yellow.1, soft(p.1 - lid).max(shut));
+        let line = soft(0.011 - (p.1 - lid).abs()) * soft((1.1 - across.abs()) * 0.085);
+        let line = line * (self.sleep * 2.0 - 0.8).clamp(0.0, 1.0);
+        layer(lidded, Vec3(0.12, 0.05, 0.01), Vec3(0.26, 0.13, 0.03), line)
     }
 }
 
@@ -278,12 +321,13 @@ impl Scene {
 }
 
 /// Draws the duck on a transparent square. `light` points towards the light; `squeeze`
-/// squashes the duck, or stretches it below 0.
-pub fn render(size: usize, squeeze: f32, pose: Pose, light: Vec3) -> ColorImage {
+/// squashes the duck, or stretches it below 0; `sleep` runs from 0 to 1.
+pub fn render(size: usize, squeeze: f32, sleep: f32, pose: Pose, light: Vec3) -> ColorImage {
     let (wide, tall) = (1.0 + 0.24 * squeeze, 1.0 - 0.42 * squeeze);
     let scene = Scene {
         model: Model {
             held: squeeze.clamp(0.0, 1.0),
+            sleep,
         },
         stretch: Vec3(wide, tall, wide),
         view: pose.to_duck(Vec3(0.0, 0.0, 1.0)),
@@ -329,7 +373,7 @@ mod tests {
     fn looks_straight_ahead_squashes_and_turns() {
         let light = Vec3(0.0, 1.0, 1.0);
         let shape = |squeeze, turn, tip| -> Vec<bool> {
-            let image = render(64, squeeze, Pose { turn, tip }, light);
+            let image = render(64, squeeze, 0.0, Pose { turn, tip }, light);
             image.pixels().iter().map(|p| p.a() > 0).collect()
         };
         let duck = shape(0.0, 0.0, 0.0);
@@ -350,6 +394,17 @@ mod tests {
         let columns: Vec<usize> = (0..64).filter(|x| count(*x) > 0).collect();
         let (tail, bill) = (columns[0], columns[columns.len() - 1]);
         assert!(height_at(bill) < height_at(tail), "the bill is higher up");
+
+        // Asleep, its head is lower and its eyes are shut.
+        let front = |sleep| render(128, 0.0, sleep, Pose::default(), light);
+        let (awake, asleep) = (front(0.0), front(1.0));
+        let whites = |image: &ColorImage| {
+            let white = |p: &&Color32| p.a() == 255 && p.b() > 170 && p.r().abs_diff(p.b()) < 40;
+            image.pixels().iter().filter(white).count()
+        };
+        assert!(whites(&awake) > 20 && whites(&asleep) == 0);
+        let top = |image: &ColorImage| image.pixels().iter().position(|p| p.a() > 0).unwrap() / 128;
+        assert!(top(&asleep) > top(&awake) + 5);
 
         // It fits in the picture whichever way it is held.
         for squeeze in [-0.4, 0.0, 1.0] {
