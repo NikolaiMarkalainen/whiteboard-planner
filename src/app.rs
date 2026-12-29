@@ -13,6 +13,7 @@ use eframe::egui::{
 
 use crate::board::{Board, Card, CardId, Content, Error, Link, PHOTO_BORDER, PHOTO_CAPTION};
 use crate::photo;
+use crate::physics::{Key as RopeKey, Physics};
 
 const NOTE_SIZE: Vec2 = vec2(200.0, 130.0);
 const PHOTO_WIDTH: f32 = 260.0;
@@ -100,6 +101,7 @@ pub struct App {
     /// The card being typed in, and whether it still needs keyboard focus.
     editing: Option<(CardId, bool)>,
     drag: Drag,
+    physics: Physics,
 
     textures: HashMap<CardId, Option<TextureHandle>>,
     /// An open file dialog, running off the UI thread.
@@ -128,6 +130,7 @@ impl Default for App {
             selected_link: None,
             editing: None,
             drag: Drag::None,
+            physics: Physics::default(),
             textures: HashMap::new(),
             dialog: None,
             confirm: None,
@@ -653,6 +656,7 @@ impl App {
         self.pointer(ui, &response, &hidden);
         // Recomputed because the pointer may just have changed the board.
         let hidden = self.board.hidden();
+        self.simulate(ui, &hidden);
         self.paint(ui, &hidden);
         self.editor(ui, &hidden);
     }
@@ -673,22 +677,40 @@ impl App {
 
     fn string_at(&self, p: Pos2, hidden: &HashSet<CardId>) -> Option<Link> {
         let near = |l: &&Link| {
-            self.string_points(l, hidden).is_some_and(|curve| {
-                let points: Vec<Pos2> = (0..=24).map(|i| on_curve(&curve, i as f32 / 24.0)).collect();
-                points.windows(2).any(|w| distance_to_segment(p, w[0], w[1]) < 6.0)
-            })
+            let visible = !hidden.contains(&l.from) && !hidden.contains(&l.to);
+            visible
+                && self.string_on_screen((l.from, Some(l.to))).is_some_and(|points| {
+                    points.windows(2).any(|w| distance_to_segment(p, w[0], w[1]) < 6.0)
+                })
         };
         self.board.links.iter().rev().find(near).copied()
     }
 
-    /// Control points of a string on screen, or `None` if either end is hidden.
-    fn string_points(&self, link: &Link, hidden: &HashSet<CardId>) -> Option<[Pos2; 3]> {
-        if hidden.contains(&link.from) || hidden.contains(&link.to) {
-            return None;
+    fn string_on_screen(&self, key: RopeKey) -> Option<Vec<Pos2>> {
+        let points = self.physics.points(key)?;
+        Some(points.iter().map(|p| self.view.to_screen(*p)).collect())
+    }
+
+    /// Lets the visible strings follow their cards and swing.
+    fn simulate(&mut self, ui: &Ui, hidden: &HashSet<CardId>) {
+        let mut strings = vec![];
+        for link in &self.board.links {
+            if let (Some(from), Some(to)) = (self.board.card(link.from), self.board.card(link.to))
+                && !hidden.contains(&from.id)
+                && !hidden.contains(&to.id)
+            {
+                strings.push(((from.id, Some(to.id)), from.pin(), to.pin()));
+            }
         }
-        let from = self.view.to_screen(self.board.card(link.from)?.pin());
-        let to = self.view.to_screen(self.board.card(link.to)?.pin());
-        Some(slack(from, to))
+        if let Drag::String { from } = self.drag
+            && let Some(card) = self.board.card(from)
+            && let Some(p) = ui.input(|i| i.pointer.latest_pos())
+        {
+            strings.push(((from, None), card.pin(), self.view.to_world(p)));
+        }
+        if self.physics.update(&strings, ui.input(|i| i.stable_dt)) {
+            ui.ctx().request_repaint();
+        }
     }
 
     fn resize_handle(&self, card: &Card) -> Rect {
@@ -749,6 +771,9 @@ impl App {
             // Strings are drawn over cards, but a card is the likelier target there.
             self.selected_link =
                 if card.is_none() { self.string_at(p, hidden) } else { None };
+            if card.is_none() {
+                self.physics.push(self.view.to_world(p), 1.0 / self.view.zoom);
+            }
             if !modifiers.command {
                 self.selection.clear();
             }
@@ -941,9 +966,9 @@ impl App {
         }
 
         for link in &self.board.links {
-            if let Some(curve) = self.string_points(link, hidden) {
+            if let Some(points) = self.string_on_screen((link.from, Some(link.to))) {
                 let color = if self.selected_link == Some(*link) { SELECTED } else { STRING };
-                self.paint_string(painter, curve, color);
+                self.paint_string(painter, points, color);
             }
         }
         for card in self.board.cards.iter().filter(|c| !hidden.contains(&c.id)) {
@@ -957,9 +982,8 @@ impl App {
         if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
             match self.drag {
                 Drag::String { from } => {
-                    if let Some(card) = self.board.card(from) {
-                        let curve = slack(self.view.to_screen(card.pin()), p);
-                        self.paint_string(painter, curve, STRING);
+                    if let Some(points) = self.string_on_screen((from, None)) {
+                        self.paint_string(painter, points, STRING);
                     }
                 }
                 Drag::Select { start } => {
@@ -987,30 +1011,28 @@ impl App {
         while y < self.canvas.bottom() {
             let mut x = first(self.view.pan.x, self.canvas.left());
             while x < self.canvas.right() {
-                painter.circle_filled(pos2(x, y), 1.5, CORK_DOT);
+                let dot = pos2(x, y);
+                let offset = self.physics.ripple_offset(self.view.to_world(dot));
+                painter.circle_filled(dot + offset * self.view.zoom, 1.5, CORK_DOT);
                 x += step;
             }
             y += step;
         }
     }
 
-    fn paint_string(&self, painter: &egui::Painter, curve: [Pos2; 3], color: Color32) {
+    fn paint_string(&self, painter: &egui::Painter, points: Vec<Pos2>, color: Color32) {
         let width = (2.5 * self.view.zoom).clamp(1.2, 6.0);
-        let stroke = Stroke::new(width, color);
-        painter.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
-            curve,
-            false,
-            Color32::TRANSPARENT,
-            stroke,
-        ));
         // An arrowhead halfway along shows which card is the branch.
-        let along = (curve[2] - curve[0]).normalized();
-        if curve[0].distance(curve[2]) > 40.0 {
-            let tip = on_curve(&curve, 0.5) + along * width * 2.5;
-            let back = tip - along * width * 5.0;
-            let side = along.rot90() * width * 2.0;
-            let points = vec![tip, back + side, back - side];
-            painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+        let middle = points.len() / 2;
+        let along = (points[middle + 1] - points[middle - 1]).normalized();
+        let tip = points[middle] + along * width * 2.5;
+        let back = tip - along * width * 5.0;
+        let side = along.rot90() * width * 2.0;
+        let long_enough = points[0].distance(points[points.len() - 1]) > 40.0;
+        painter.line(points, Stroke::new(width, color));
+        if long_enough {
+            let head = vec![tip, back + side, back - side];
+            painter.add(Shape::convex_polygon(head, color, Stroke::NONE));
         }
     }
 
@@ -1079,16 +1101,6 @@ fn resized(content: &Content, size: Vec2, delta: Vec2) -> Vec2 {
             vec2(width, width * photo.y / photo.x) + border
         }
     }
-}
-
-/// A string hanging slightly loose between two points.
-fn slack(from: Pos2, to: Pos2) -> [Pos2; 3] {
-    let sag = from.distance(to) * 0.12;
-    [from, from.lerp(to, 0.5) + vec2(0.0, sag), to]
-}
-
-fn on_curve([a, b, c]: &[Pos2; 3], t: f32) -> Pos2 {
-    a.lerp(*b, t).lerp(b.lerp(*c, t), t)
 }
 
 fn distance_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {

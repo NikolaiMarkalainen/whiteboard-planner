@@ -17,6 +17,7 @@ cargo run --release
 | Edit a note or caption | Double-click it; `Esc` to finish |
 | Add images | Drop files, paste with Ctrl+V, or "Add images" |
 | Tie a string | Drag from a card's pin to another card, or to empty board for a new note |
+| Make the strings swing | Click empty board near them, or move a card |
 | Add a branch | Select a card and press `B` |
 | Move a whole branch | Ctrl+drag its top card |
 | Select several | Ctrl+click, or Shift+drag a box |

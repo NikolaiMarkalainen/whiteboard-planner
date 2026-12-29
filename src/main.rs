@@ -3,6 +3,7 @@
 mod app;
 mod board;
 mod photo;
+mod physics;
 
 use eframe::egui;
 

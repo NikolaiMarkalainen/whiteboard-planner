@@ -84,6 +84,13 @@ impl Harness {
         self.app.board.cards.last().unwrap().id
     }
 
+    /// Waits for the strings to stop swinging.
+    fn settle(&mut self) {
+        for _ in 0..250 {
+            self.frame(vec![]);
+        }
+    }
+
     fn pin(&self, id: CardId) -> Pos2 {
         self.app.view.to_screen(self.app.board.card(id).unwrap().pin())
     }
@@ -115,7 +122,8 @@ fn strings_connect_and_can_be_deleted() {
     let b = h.note(pos2(800.0, 500.0), "B");
     h.drag(h.pin(a), pos2(800.0, 520.0));
     assert_eq!(h.app.board.links, [Link { from: a, to: b }]);
-    let middle = on_curve(&slack(h.pin(a), h.pin(b)), 0.5);
+    h.settle();
+    let middle = h.app.string_on_screen((a, Some(b))).unwrap()[12];
     h.single_click(middle);
     assert!(h.app.selected_link.is_some());
     h.key(Key::Delete, Modifiers::NONE);
@@ -125,6 +133,22 @@ fn strings_connect_and_can_be_deleted() {
     h.drag(h.pin(a), pos2(300.0, 600.0));
     assert_eq!(h.app.board.cards.len(), 3);
     assert_eq!(h.app.board.links.len(), 1);
+}
+
+#[test]
+fn clicking_the_board_pushes_strings_without_changing_the_board() {
+    let mut h = Harness::new();
+    let a = h.note(pos2(300.0, 200.0), "A");
+    let b = h.note(pos2(900.0, 200.0), "B");
+    h.app.board.link(a, b);
+    h.settle();
+    let rest = h.app.string_on_screen((a, Some(b))).unwrap()[12];
+    let (board, steps) = (h.app.board.clone(), h.app.undo.len());
+    h.single_click(rest + vec2(0.0, 60.0));
+    h.frame(vec![]);
+    let pushed = h.app.string_on_screen((a, Some(b))).unwrap()[12];
+    assert!(pushed.y < rest.y - 5.0, "{rest:?} -> {pushed:?}");
+    assert_eq!((h.app.board.clone(), h.app.undo.len()), (board, steps));
 }
 
 #[test]
