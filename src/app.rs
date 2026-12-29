@@ -270,6 +270,8 @@ pub struct App {
     loaded: stamps::Loaded,
     /// Colour for new areas.
     area_color: Color32,
+    /// For the first string on a board; later ones match those already there.
+    string_color: Color32,
     clip: clipboard::Clip,
     /// Only while the search bar is open.
     search: Option<search::Search>,
@@ -334,6 +336,7 @@ impl Default for App {
             asking: false,
             loaded: Default::default(),
             area_color: NOTE_COLORS[2],
+            string_color: strings::STRING,
             clip: Default::default(),
             search: None,
             flight: None,
@@ -400,6 +403,7 @@ impl App {
             sounds: std::mem::take(&mut self.sounds),
             asked: self.asked,
             area_color: self.area_color,
+            string_color: self.string_color,
             title: std::mem::take(&mut self.title),
             ..Self::default()
         };
@@ -748,7 +752,7 @@ impl App {
         let x = right.map_or(card.rect().center().x, |r| r + 40.0 + NOTE_SIZE.x / 2.0);
         let center = pos2(x, card.rect().bottom() + 80.0 + NOTE_SIZE.y / 2.0);
         let id = self.add_note(center);
-        self.board.link(parent, id);
+        self.tie(parent, id);
         let screen = self.view.to_screen(center);
         if !self.canvas.shrink(60.0).contains(screen) {
             self.view.pan += self.canvas.center() - screen;
@@ -1147,6 +1151,7 @@ impl App {
             self.add_note(self.center());
         }
         self.note_color_menu(ui);
+        self.thread_color_menu(ui);
         if ui
             .button("Images")
             .on_hover_text("Or drop files, or paste with Ctrl+V")
@@ -2379,7 +2384,7 @@ impl App {
                     .or(self.card_at(p, hidden).map(|c| c.id));
                 match target {
                     Some(to) => {
-                        if self.board.link(from, to) {
+                        if self.tie(from, to) {
                             self.sounds.play(Sound::Pin);
                         }
                     }
@@ -2389,7 +2394,7 @@ impl App {
                         }
                         let below = vec2(0.0, NOTE_SIZE.y / 2.0);
                         let id = self.add_note(self.view.to_world(p) + below);
-                        self.board.link(from, id);
+                        self.tie(from, id);
                     }
                     None => {}
                 }

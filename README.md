@@ -24,7 +24,8 @@ cargo run --release
 | Enlarge an image | Click a thumbnail, or double-click a photo |
 | Colour notes | "Note colour" in the toolbar; also sets the colour of new notes |
 | Tie a string | Drag from a card's pin to another card, or to empty board for a new note |
-| Write on a string | Click the string, then type in the toolbar; its colour and direction are there too |
+| Write on a string | Click the string, then type in the toolbar; its direction is there too |
+| Change the thread colour | "Thread" in the toolbar, for all strings, or only the one you clicked |
 | Make the strings swing | Click empty board near them, or move a card |
 | Add a branch | Select a card and press `B` |
 | Move a whole branch | Ctrl+drag its top card |

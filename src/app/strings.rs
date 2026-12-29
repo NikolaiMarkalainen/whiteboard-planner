@@ -2,7 +2,7 @@
 
 use super::*;
 
-const STRING: Color32 = Color32::from_rgb(142, 30, 36);
+pub(super) const STRING: Color32 = Color32::from_rgb(142, 30, 36);
 const STRING_COLORS: [Color32; 10] = [
     STRING,
     Color32::from_rgb(235, 130, 30),
@@ -115,11 +115,61 @@ impl App {
     /// The string being pulled out of a pin.
     pub(super) fn paint_loose_string(&self, painter: &egui::Painter, from: CardId) {
         if let Some(points) = self.string_on_screen((from, None)) {
-            self.paint_string(painter, points, STRING);
+            self.paint_string(painter, points, self.thread_color());
         }
     }
 
-    /// Name, colour and direction of the selected string.
+    /// The colour of new strings: what most strings on the board have.
+    pub(super) fn thread_color(&self) -> Color32 {
+        let colors = || self.board.links.iter().map(|l| l.color.unwrap_or(STRING));
+        let count = |color| colors().filter(|c| *c == color).count();
+        // The first of equals, so it doesn't jump around.
+        let most = colors().rev().max_by_key(|c| count(*c));
+        most.unwrap_or(self.string_color)
+    }
+
+    /// Ties two cards together in the current colour.
+    pub(super) fn tie(&mut self, from: CardId, to: CardId) -> bool {
+        let color = self.thread_color();
+        let tied = self.board.link(from, to);
+        if tied && let Some(link) = self.board.link_mut((from, to)) {
+            link.color = Some(color).filter(|c| *c != STRING);
+        }
+        tied
+    }
+
+    /// Colours the selected string. With none selected, colours all strings, except
+    /// those that were given a colour of their own.
+    pub(super) fn set_thread_color(&mut self, color: Color32) {
+        let stored = Some(color).filter(|c| *c != STRING);
+        if let Some(ends) = self.selected_link {
+            if let Some(link) = self.board.link_mut(ends) {
+                link.color = stored;
+            }
+            return;
+        }
+        let before = self.thread_color();
+        for link in &mut self.board.links {
+            if link.color.unwrap_or(STRING) == before {
+                link.color = stored;
+            }
+        }
+        self.string_color = color;
+    }
+
+    pub(super) fn thread_color_menu(&mut self, ui: &mut Ui) {
+        let mut links = self.board.links.iter();
+        let selected = links.find(|l| self.selected_link == Some(l.ends()));
+        let mut color = match selected {
+            Some(link) => link.color.unwrap_or(STRING),
+            None => self.thread_color(),
+        };
+        if color_wheel::button(ui, "Thread", &mut color, &STRING_COLORS) {
+            self.set_thread_color(color);
+        }
+    }
+
+    /// Name and direction of the selected string.
     pub(super) fn string_tools(&mut self, ui: &mut Ui) {
         let Some(link) = self
             .selected_link
@@ -140,10 +190,7 @@ impl App {
                 }
             }
         });
-        let mut color = link.color.unwrap_or(STRING);
-        if color_wheel::button(ui, "Colour", &mut color, &STRING_COLORS) {
-            link.color = Some(color).filter(|c| *c != STRING);
-        }
+
         if ui
             .button("Turn around")
             .on_hover_text("Point the arrow the other way")

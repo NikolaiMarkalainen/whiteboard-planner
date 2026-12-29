@@ -163,6 +163,33 @@ fn write_move_undo_and_redo() {
 }
 
 #[test]
+fn thread_colour_changes_all_strings_or_only_the_selected_one() {
+    let mut h = Harness::new();
+    let a = h.note(pos2(300.0, 200.0), "A");
+    let b = h.note(pos2(800.0, 200.0), "B");
+    let c = h.note(pos2(800.0, 500.0), "C");
+    let d = h.note(pos2(300.0, 500.0), "D");
+    for (from, to) in [(a, b), (b, c), (c, d)] {
+        h.app.tie(from, to);
+    }
+    h.app.clear_selection();
+    h.frame(vec![]);
+    let colors = |h: &Harness| -> Vec<_> { h.app.board.links.iter().map(|l| l.color).collect() };
+    let (blue, green) = (Color32::from_rgb(1, 2, 200), Color32::from_rgb(1, 200, 2));
+    h.app.selected_link = Some((b, c));
+    h.app.set_thread_color(green);
+    assert_eq!(colors(&h), [None, Some(green), None]);
+    // The string with its own colour keeps it, and new strings match the others.
+    h.app.selected_link = None;
+    h.app.set_thread_color(blue);
+    h.app.tie(d, a);
+    assert_eq!(
+        colors(&h),
+        [Some(blue), Some(green), Some(blue), Some(blue)]
+    );
+}
+
+#[test]
 fn strings_connect_and_can_be_deleted() {
     let mut h = Harness::new();
     let a = h.note(pos2(300.0, 200.0), "A");
@@ -1088,8 +1115,15 @@ fn draw_menus() {
     let other = h.note(pos2(800.0, 300.0), "Getaway car");
     h.app.board.link(1, other);
     h.app.board.links[0].label = "needs".into();
-    h.app.selected_link = Some((1, other));
     h.clear_and_wait();
+    // The second preset in the picker is orange.
+    press(&mut h, "Thread");
+    for _ in 0..8 {
+        h.frame(vec![]);
+    }
+    let preset = h.ctx.input(|i| i.pointer.latest_pos()).unwrap() + vec2(30.0, 38.0);
+    h.single_click(preset);
+    assert!(h.app.board.links[0].color.is_some());
     h.shoot(&Path::new(&dir).join("String.png"));
 }
 
