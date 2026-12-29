@@ -123,8 +123,8 @@ fn drawing(symbol: Symbol) -> Drawing {
             d.filled = points.collect();
         }
         Symbol::Heart => {
-            let points = (0..40).map(|i| {
-                let a = i as f32 * TAU / 40.0;
+            let points = (0..90).map(|i| {
+                let a = i as f32 * TAU / 90.0;
                 let x = 16.0 * a.sin().powi(3);
                 let y = 13.0 * a.cos()
                     - 5.0 * (2.0 * a).cos()
@@ -169,7 +169,7 @@ fn paint_sticker(painter: &Painter, rect: Rect, symbol: Symbol, color: Color32, 
             let points: Vec<Pos2> = stroke.iter().map(&place).collect();
             if i == 0 {
                 // Without the round joints, which would show where they overlap.
-                painter.line(points, Stroke::new(width + extra, color));
+                painter.line(rounded(points), Stroke::new(width + extra, color));
             } else {
                 paint_stroke(painter, &points, width + extra, color);
             }
@@ -196,11 +196,24 @@ fn paint_sticker(painter: &Painter, rect: Rect, symbol: Symbol, color: Color32, 
             // Also rounds the points off.
             let width = extra + 0.045 * size;
             match i {
-                0 => _ = painter.line(edge, Stroke::new(width, color)),
+                0 => _ = painter.line(rounded(edge), Stroke::new(width, color)),
                 _ => paint_stroke(painter, &edge, width, color),
             }
         }
     }
+}
+
+/// Cuts the corners off a line until it bends gently everywhere.
+fn rounded(mut points: Vec<Pos2>) -> Vec<Pos2> {
+    for _ in 0..3 {
+        let mut smooth = vec![points[0]];
+        for w in points.windows(2) {
+            smooth.extend([w[0].lerp(w[1], 0.25), w[0].lerp(w[1], 0.75)]);
+        }
+        smooth.push(points[points.len() - 1]);
+        points = smooth;
+    }
+    points
 }
 
 /// The width a stamp with these words needs, for its height.
@@ -384,6 +397,7 @@ impl App {
         self.clear_selection();
         self.selected_link = None;
         self.board.cards.push(card);
+        self.sounds.play(Sound::Stamp);
     }
 
     /// The stamp that follows the pointer.

@@ -377,8 +377,14 @@ impl App {
             return;
         };
         match spot {
-            Spot::Tick(line) => planning::toggle(&mut card.text, line),
-            Spot::Flag => card.status = card.status.map(Status::next),
+            Spot::Tick(line) => {
+                planning::toggle(&mut card.text, line);
+                self.sounds.play(Sound::Tick);
+            }
+            Spot::Flag => {
+                card.status = card.status.map(Status::next);
+                self.sounds.play(Sound::Paper);
+            }
             Spot::Target(target) => {
                 let told = links::open(ctx, &target, self.path.as_deref());
                 self.status = told.unwrap_or_else(|| format!("Opening {}", links::name(&target)));

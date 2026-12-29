@@ -1,5 +1,6 @@
 //! The window: toolbar, canvas, and everything you can do with the mouse and keyboard.
 
+mod advice;
 mod areas;
 mod clipboard;
 mod notes;
@@ -30,6 +31,7 @@ use crate::photo;
 use crate::physics::{Key as RopeKey, Physics, Squeeze};
 use crate::picture;
 use crate::planning;
+use crate::sound::{Sound, Sounds};
 use crate::surface::{self, Light, Surface};
 
 const NOTE_SIZE: Vec2 = vec2(180.0, 180.0);
@@ -242,6 +244,7 @@ pub struct App {
     /// Colour for new notes.
     note_color: Color32,
     squeeze: Squeeze,
+    duck_held: bool,
     /// The latest picture of the duck, and what it was drawn for.
     duck_picture: Option<(DuckPicture, TextureHandle)>,
     /// When the duck was last touched.
@@ -256,6 +259,12 @@ pub struct App {
     viewer: Option<(CardId, Option<usize>)>,
 
     textures: Textures,
+    sounds: Sounds,
+    /// When the pen was last heard.
+    scratched: f64,
+    /// The duck's latest question, and when it asked.
+    asked: Option<(usize, f64)>,
+    asking: bool,
     /// What the stamp tool stamps.
     loaded: stamps::Loaded,
     /// Colour for new areas.
@@ -310,6 +319,7 @@ impl Default for App {
             text_size: 26.0,
             note_color: NOTE_COLORS[0],
             squeeze: Squeeze::default(),
+            duck_held: false,
             duck_picture: None,
             squeaked: None,
             duck_touched: None,
@@ -317,6 +327,10 @@ impl Default for App {
             lamp_color: LIGHT_COLORS[0],
             viewer: None,
             textures: Textures::default(),
+            sounds: Sounds::default(),
+            scratched: 0.0,
+            asked: None,
+            asking: false,
             loaded: Default::default(),
             area_color: NOTE_COLORS[2],
             clip: Default::default(),
@@ -335,14 +349,32 @@ impl Default for App {
     }
 }
 
+/// Name of the setting that remembers whether the sounds are off.
+const MUTED: &str = "muted";
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        storage.set_string(MUTED, self.sounds.muted.to_string());
+    }
+
+    /// Only the window's size and place, and the setting above.
+    fn persist_egui_memory(&self) -> bool {
+        false
     }
 }
 
 // Files, history and board changes.
 impl App {
+    /// Picks up settings from the last time the app ran.
+    pub fn restore(&mut self, storage: Option<&dyn eframe::Storage>) {
+        let muted = storage.and_then(|s| s.get_string(MUTED));
+        self.sounds.muted = muted.is_some_and(|m| m == "true");
+    }
+
     fn dirty(&self) -> bool {
         self.board != self.saved
     }
@@ -364,6 +396,8 @@ impl App {
             lamp_color: self.lamp_color,
             clip: std::mem::take(&mut self.clip),
             loaded: std::mem::take(&mut self.loaded),
+            sounds: std::mem::take(&mut self.sounds),
+            asked: self.asked,
             area_color: self.area_color,
             title: std::mem::take(&mut self.title),
             ..Self::default()
@@ -649,6 +683,7 @@ impl App {
             },
         );
         self.editing = Some((id, true));
+        self.sounds.play(Sound::Pin);
         id
     }
 
@@ -877,6 +912,10 @@ impl App {
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(format!("{:.0}%", self.view.zoom * 100.0));
+                let hint = "Show the whole board (F)";
+                if ui.button("Fit").on_hover_text(hint).clicked() {
+                    self.fit_requested = true;
+                }
                 ui.separator();
                 ui.label(match self.status.as_str() {
                     "" => match self.tool {
@@ -972,6 +1011,7 @@ impl App {
         } else if pressed(Modifiers::NONE, Key::Escape) {
             self.clear_selection();
             self.selected_link = None;
+            self.asking = false;
             self.drag = Drag::None;
             self.tool = Tool::Select;
         } else if pressed(Modifiers::NONE, Key::V) {
@@ -1107,14 +1147,14 @@ impl App {
         }
         self.note_color_menu(ui);
         if ui
-            .button("Add images")
+            .button("Images")
             .on_hover_text("Or drop files, or paste with Ctrl+V")
             .clicked()
         {
             self.pick_images(&ctx);
         }
-        let hint = "A named part of the board that carries what is on it. Goes around the selection, if there is one (A)";
-        if ui.button("Add area").on_hover_text(hint).clicked() {
+        let hint = "Add a named part of the board that carries what is on it. Goes around the selection, if there is one (A)";
+        if ui.button("Area").on_hover_text(hint).clicked() {
             self.add_area();
         }
         self.stamp_menu(ui);
@@ -1135,7 +1175,7 @@ impl App {
         }
         self.lamp_menu(ui);
         let mut out = self.board.duck.is_some();
-        let hint = "A rubber duck to talk to. Hold to squeeze it, drag to move it, right-drag to turn it (Q)";
+        let hint = "A rubber duck to talk your problems through with. Click it for a question, hold to squeeze it, drag to move it, right-drag to turn it (Q)";
         if ui
             .toggle_value(&mut out, "Duck")
             .on_hover_text(hint)
@@ -1143,6 +1183,10 @@ impl App {
         {
             self.toggle_duck();
         }
+        let mut sound = !self.sounds.muted;
+        let hint = "Squeaks, pins and pen scratches";
+        ui.toggle_value(&mut sound, "Sound").on_hover_text(hint);
+        self.sounds.muted = !sound;
         ui.separator();
         let can_undo = !self.undo.is_empty() || self.board != self.committed;
         if ui
@@ -1160,13 +1204,7 @@ impl App {
         {
             self.step_history(false);
         }
-        if ui
-            .button("Fit")
-            .on_hover_text("Show the whole board (F)")
-            .clicked()
-        {
-            self.fit_requested = true;
-        }
+
         let hint = "Find a word on the board and fly to it (Ctrl+F)";
         if ui.button("Find").on_hover_text(hint).clicked() {
             self.open_search();
@@ -1681,9 +1719,15 @@ impl App {
         self.doze(ui, held || matches!(self.drag, Drag::Turn { .. }));
         if held && self.squeeze.amount < 0.3 && self.squeaked.is_none_or(|t| time - t > 0.3) {
             self.squeaked = Some(time);
+            self.sounds.play(Sound::Squeak);
         }
         if self.squeaked.is_some_and(|t| time - t > SQUEAK_TIME) && !held {
             self.squeaked = None;
+        }
+        if held {
+            self.duck_held = true;
+        } else if std::mem::take(&mut self.duck_held) && self.squeeze.amount > 0.6 {
+            self.sounds.play(Sound::Wheeze);
         }
         let moving = self.squeeze.update(held, dt);
         if moving || self.squeaked.is_some_and(|t| time - t <= SQUEAK_TIME) {
@@ -1801,7 +1845,8 @@ impl App {
     }
 
     fn paint_squeak(&self, painter: &egui::Painter) {
-        let (Some(duck), Some(start)) = (self.duck(), self.squeaked) else {
+        let squeaked = self.squeaked.filter(|_| !self.asking);
+        let (Some(duck), Some(start)) = (self.duck(), squeaked) else {
             return;
         };
         let t = ((painter.ctx().input(|i| i.time) - start) / SQUEAK_TIME) as f32;
@@ -1898,6 +1943,11 @@ impl App {
                                 .is_none_or(|p| p.distance(at) * self.view.zoom > 1.0)
                             {
                                 points.push(at);
+                                let time = ui.input(|i| i.time);
+                                if time - self.scratched > 0.12 {
+                                    self.scratched = time;
+                                    self.sounds.play(Sound::Pen);
+                                }
                             }
                         }
                         Drag::Erase { last } => {
@@ -1977,6 +2027,7 @@ impl App {
             };
         }
         self.squeeze_duck(ui, response);
+        self.update_question(ui);
         if response.dragged()
             && let Some(p) = pointer
         {
@@ -2065,10 +2116,16 @@ impl App {
             }
         }
 
+        if response.clicked() || response.drag_started() {
+            self.asking = false;
+        }
         if drawing {
             // Clicks were handled by the pen or eraser.
         } else if pointer.is_some_and(|p| self.lamp_at(p).or(self.duck_at(p)).is_some()) {
-            // The lamp is only for dragging, and `squeeze_duck` looks after the duck.
+            // The lamp is only for dragging, and `squeeze_duck` does the squeezing.
+            if response.clicked() && pointer.is_some_and(|p| self.lamp_at(p).is_none()) {
+                self.ask(ui.input(|i| i.time));
+            }
         } else if let Some(p) = pointer
             && let Some(item) = self.tray_item_at(p)
         {
@@ -2096,7 +2153,10 @@ impl App {
                 .is_none()
             && let Some((id, spot)) = self.spot_at(ui.ctx(), p, hidden)
         {
-            self.click_spot(ui.ctx(), id, spot);
+            // The second half of a double-click shouldn't open a page twice.
+            if !response.double_clicked() || !matches!(spot, notes::Spot::Target(_)) {
+                self.click_spot(ui.ctx(), id, spot);
+            }
         } else if response.clicked()
             && let Some(p) = pointer
             && self.pin_at(p, hidden).is_none()
@@ -2318,7 +2378,9 @@ impl App {
                     .or(self.card_at(p, hidden).map(|c| c.id));
                 match target {
                     Some(to) => {
-                        self.board.link(from, to);
+                        if self.board.link(from, to) {
+                            self.sounds.play(Sound::Pin);
+                        }
                     }
                     None if self.canvas.contains(p) => {
                         if let Some(card) = self.board.card_mut(from) {
@@ -2351,6 +2413,7 @@ impl App {
                 self.ink_selection.extend(ink.map(|(i, _)| i));
             }
             Drag::Resize { id, .. } => self.fit_text(ctx, id),
+            Drag::Move { cards, .. } if !cards.is_empty() => self.sounds.play(Sound::Pin),
             _ => {}
         }
     }
@@ -2546,6 +2609,7 @@ impl App {
         }
         self.paint_found(painter, hidden);
         self.paint_squeak(painter);
+        self.paint_question(painter);
         self.paint_snore(painter);
 
         if let Some(bounds) = self.selection_bounds() {

@@ -8,15 +8,24 @@ struct Harness {
     app: App,
     time: f64,
     modifiers: Modifiers,
+    /// Only for drawing what the window would show.
+    camera: Option<crate::picture::Camera>,
+    shapes: Vec<egui::epaint::ClippedShape>,
 }
 
 impl Harness {
     fn new() -> Self {
+        Self::filmed(None)
+    }
+
+    fn filmed(camera: Option<crate::picture::Camera>) -> Self {
         let mut h = Self {
             ctx: egui::Context::default(),
             app: App::default(),
             time: 0.0,
             modifiers: Modifiers::NONE,
+            camera,
+            shapes: vec![],
         };
         h.frame(vec![]);
         h.frame(vec![]);
@@ -39,7 +48,27 @@ impl Harness {
         };
         let app = &mut self.app;
         let mut output = self.ctx.run_ui(input, |ui| app.show(ui));
-        output.textures_delta.clear();
+        match &mut self.camera {
+            Some(camera) => self.shapes = camera.load(output),
+            None => output.textures_delta.clear(),
+        }
+    }
+
+    fn clear_and_wait(&mut self) {
+        self.app.clear_selection();
+        for _ in 0..20 {
+            self.frame(vec![]);
+        }
+    }
+
+    fn shoot(&mut self, path: &Path) {
+        for _ in 0..8 {
+            self.frame(vec![]);
+        }
+        let camera = self.camera.as_mut().unwrap();
+        let size = vec2(1200.0, 800.0);
+        let image = camera.shoot(&self.ctx, self.shapes.clone(), size, 1.0);
+        std::fs::write(path, photo::encode_png(&image.unwrap()).unwrap()).unwrap();
     }
 
     fn button(&self, pos: Pos2, pressed: bool) -> Event {
@@ -824,6 +853,54 @@ fn stamps_go_where_clicked_and_can_be_reworded_and_resized() {
     assert!((h.app.view.to_screen(big.rect().center()) - at).length() < 0.1);
 }
 
+#[test]
+fn the_duck_asks_questions_when_clicked() {
+    let mut h = Harness::new();
+    h.app.board.duck = Some(Duck {
+        pos: h.app.view.to_world(pos2(600.0, 400.0)),
+        perched: false,
+        pose: Pose::default(),
+    });
+    let board = h.app.board.clone();
+    let duck = pos2(600.0, 400.0);
+    assert_eq!(h.app.question(), None);
+    h.single_click(duck);
+    assert_eq!(h.app.question(), Some("What did you expect to happen?"));
+    h.single_click(duck);
+    assert_eq!(h.app.question(), Some("And what happened instead?"));
+    // Clicking elsewhere puts it away, and dragging the duck doesn't bring it back.
+    h.single_click(pos2(200.0, 200.0));
+    assert_eq!(h.app.question(), None);
+    h.drag(duck, duck + vec2(5.0, 60.0));
+    assert_eq!(h.app.question(), None);
+    h.single_click(duck + vec2(5.0, 60.0));
+    assert!(h.app.question().is_some());
+    h.time += 30.0;
+    h.frame(vec![]);
+    assert_eq!(h.app.question(), None);
+    assert_eq!(h.app.board.cards, board.cards);
+}
+
+#[test]
+fn things_make_sounds_unless_muted() {
+    let mut h = Harness::new();
+    let a = h.note(pos2(300.0, 200.0), "A");
+    assert_eq!(h.app.sounds.played, [Sound::Pin]);
+    h.app.sounds.played.clear();
+    h.app.tool = Tool::Pen;
+    h.drag(pos2(300.0, 500.0), pos2(600.0, 520.0));
+    assert!(h.app.sounds.played.contains(&Sound::Pen));
+    h.app.tool = Tool::Stamp;
+    h.app.sounds.played.clear();
+    h.single_click(pos2(800.0, 500.0));
+    assert_eq!(h.app.sounds.played, [Sound::Stamp]);
+    h.app.tool = Tool::Select;
+    h.app.sounds.played.clear();
+    h.app.sounds.muted = true;
+    h.drag(h.pin(a) + vec2(0.0, 60.0), pos2(500.0, 300.0));
+    assert!(h.app.sounds.played.is_empty());
+}
+
 /// Writes a board that shows the planning features: `PLAN_BOARD=/some/file.board`
 #[test]
 #[ignore]
@@ -973,6 +1050,63 @@ fn write_plan_board() {
         h.app.fit_text(&ctx, id);
     }
     h.app.board.save(Path::new(&path)).unwrap();
+}
+
+/// Draws the menus and other things that only show while in use: `SHOTS=/some/folder`
+#[test]
+#[ignore]
+fn draw_menus() {
+    let Ok(dir) = std::env::var("SHOTS") else {
+        return;
+    };
+    let fresh = || {
+        let mut h = Harness::filmed(Some(crate::picture::Camera::new().unwrap()));
+        h.ctx.set_theme(egui::Theme::Dark);
+        let fonts = egui_system_font_provider::SystemFontProvider::new();
+        h.ctx.add_font_provider(Arc::new(fonts));
+
+        let id = h.note(pos2(500.0, 400.0), "Plan the heist");
+        h.app.board.duck = Some(Duck {
+            pos: h.app.view.to_world(pos2(900.0, 560.0)),
+            perched: false,
+            pose: Pose::default(),
+        });
+        h.single_click(pos2(500.0, 430.0));
+        (h, id)
+    };
+    // Finds a toolbar button by the text painted on it.
+    let press = |h: &mut Harness, name: &str| {
+        let mut found = None;
+        for shape in &h.shapes {
+            if let Shape::Text(text) = &shape.shape
+                && text.galley.text() == name
+            {
+                found = Some(text.visual_bounding_rect().center());
+            }
+        }
+        h.single_click(found.unwrap_or_else(|| panic!("no {name}")));
+    };
+    for name in ["Stamps", "Status", "Due date", "Link", "Export"] {
+        let (mut h, _) = fresh();
+        press(&mut h, name);
+        h.shoot(&Path::new(&dir).join(format!("{name}.png")));
+    }
+    let (mut h, id) = fresh();
+    h.app.board.card_mut(id).unwrap().status = Some(planning::Status::Doing);
+    h.single_click(pos2(900.0, 560.0));
+    h.key(Key::F, Modifiers::COMMAND);
+    h.frame(vec![Event::Text("heist".into())]);
+    for _ in 0..15 {
+        h.frame(vec![]);
+    }
+    h.shoot(&Path::new(&dir).join("Find.png"));
+    let (mut h, _) = fresh();
+    let other = h.note(pos2(800.0, 300.0), "Getaway car");
+    h.app.board.link(1, other);
+    h.app.board.links[0].label = "needs".into();
+    h.app.selected_link = Some((1, other));
+    h.clear_and_wait();
+    h.shoot(&Path::new(&dir).join("String.png"));
 }
 
 /// Writes a sample board: `SAMPLE_BOARD=/some/file.board cargo test -- --ignored`

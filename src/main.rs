@@ -10,6 +10,7 @@ mod photo;
 mod physics;
 mod picture;
 mod planning;
+mod sound;
 mod surface;
 
 use eframe::egui;
@@ -31,6 +32,7 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             cc.egui_ctx.set_theme(egui::Theme::Dark);
             let mut app = app::App::default();
+            app.restore(cc.storage);
             if let Some(path) = args.into_iter().next() {
                 app.open(path.into());
             }

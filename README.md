@@ -15,7 +15,7 @@ cargo run --release
 | Zoom | Ctrl+scroll or pinch; `F` fits the whole board |
 | New note | Double-click empty board, or `N` |
 | Edit a note or caption | Double-click it; `Esc` to finish |
-| Add images | Drop files, paste with Ctrl+V, or "Add images" |
+| Add images | Drop files, paste with Ctrl+V, or "Images" |
 | Attach images to a note | Select the note, then drop, paste or "Attach image" |
 | Checklist on a note | Select it and press `C`, or start a line with `[ ]`; Enter adds the next box, click a box to tick it |
 | Status | `S` steps through to do, doing and done, as does clicking the coloured flag; "Status" in the toolbar can also remove it |
@@ -35,13 +35,14 @@ cargo run --release
 | Back to selecting | `V` or `Esc` |
 | Board colour and texture | "Board" in the toolbar |
 | Light the board with a lamp | `L`, or "Lamp" in the toolbar; drag its head to move it, and pick its colour, direction and shadow length under "Light" |
-| Rubber duck | `Q` or "Duck"; hold the mouse on it to squeeze it, drag it anywhere (it hops onto the top or bottom edge of the frame when close), right-drag to turn it. Left alone, it falls asleep |
+| Rubber duck | `Q` or "Duck"; click it when you are stuck and it asks you a question, hold the mouse on it to squeeze it, drag it anywhere (it hops onto the top or bottom edge of the frame when close), right-drag to turn it. Left alone, it falls asleep |
+| Sounds on or off | "Sound" in the toolbar |
 | Expand the board | "Expand" in the toolbar, drag any side of the frame, or just put something past the edge |
 | Select several notes and drawings | `M` or "Select area", then drag a box; or Ctrl+click, or Shift+drag |
 | Move a selection | Drag anything in it |
 | Copy, cut, paste | Ctrl+C, Ctrl+X, Ctrl+V; strings between the copied cards come along |
 | Duplicate | Ctrl+D |
-| Named area | `A` or "Add area", around the selection if there is one; drag its title or edge to move it with everything on it |
+| Named area | `A` or "Area", around the selection if there is one; drag its title or edge to move it with everything on it |
 | Stamps and stickers | "Stamps" in the toolbar, then click; turn and recolour one by selecting it, double-click to change its words |
 | Find a word | Ctrl+F; Enter flies to the next match |
 | Delete | Select a card or string, then `Del` |

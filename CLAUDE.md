@@ -23,13 +23,14 @@ To see what the board looks like, export it to a `.png` instead. The same comman
 - `src/app/`: parts of the app that stand on their own. `notes.rs` is what notes carry
   (tick boxes, status, due date, links), `clipboard.rs` copies groups, `search.rs` finds
   cards and flies to them, `strings.rs` paints and labels strings, `areas.rs` and
-  `stamps.rs` are named areas and stamps (both are kinds of card).
+  `stamps.rs` are named areas and stamps (both are kinds of card), `advice.rs` is what the duck asks.
 - `src/planning.rs`: checklist text, statuses and dates. `src/links.rs`: opening links
   safely; boards can come from strangers.
 - `src/color_wheel.rs`: the one colour picker. Use it for anything with a colour.
 - `src/duck.rs`: the rubber duck, a smooth 3D model, ray-marched to a texture.
 - `src/surface.rs`: board textures, frame, paper, pins, thread and shadows.
 - `src/physics.rs`: how strings swing and the duck squashes. Visual only; never saved or undone.
+- `src/sound.rs`: sounds generated in code. Tests record them instead of playing them.
 - `src/export.rs`: Markdown export. `src/picture.rs`: PNG and PDF, drawn off screen by a
   second `App`.
 - `src/photo.rs`: image decoding, clipboard images, copied file paths.

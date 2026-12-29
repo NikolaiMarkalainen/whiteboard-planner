@@ -64,6 +64,11 @@ jobs:
           SAMPLE_BOARD=smoke/sample.board cargo test --release --locked -- --ignored
           "target/release/${{ matrix.exe }}" export smoke/sample.board smoke/out
           grep "Whiteboard Planner" smoke/out/board.md
+          # The Linux machines have no graphics driver to draw with.
+          if [ "$RUNNER_OS" = Windows ]; then
+            "target/release/${{ matrix.exe }}" export smoke/sample.board smoke/board.png
+            [ "$(wc -c < smoke/board.png)" -gt 500000 ]
+          fi
 
       - name: Package
         run: |
