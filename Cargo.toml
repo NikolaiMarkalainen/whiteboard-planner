@@ -1,0 +1,28 @@
+[package]
+name = "whiteboard-planner"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = "0.38.1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+pollster = "1.0.3"
+rfd = "0.18"
+rusqlite = { version = "0.44", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+# Image decoding is painfully slow without optimisation, even while developing.
+[profile.dev.package.image]
+opt-level = 2
+[profile.dev.package.png]
+opt-level = 2
+[profile.dev.package.fdeflate]
+opt-level = 2
+[profile.dev.package.miniz_oxide]
+opt-level = 2
+[profile.dev.package.zune-jpeg]
+opt-level = 2
+[profile.dev.package.image-webp]
+opt-level = 2

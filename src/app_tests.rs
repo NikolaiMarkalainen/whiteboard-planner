@@ -1,0 +1,220 @@
+//! Drives the real UI with simulated mouse and keyboard input, without a window.
+
+use super::*;
+use eframe::egui::{Event, RawInput};
+
+struct Harness {
+    ctx: egui::Context,
+    app: App,
+    time: f64,
+    modifiers: Modifiers,
+}
+
+impl Harness {
+    fn new() -> Self {
+        let mut h = Self {
+            ctx: egui::Context::default(),
+            app: App::default(),
+            time: 0.0,
+            modifiers: Modifiers::NONE,
+        };
+        h.frame(vec![]);
+        h.frame(vec![]);
+        h
+    }
+
+    fn frame(&mut self, mut events: Vec<Event>) {
+        events.insert(0, Event::ModifiersChanged(self.modifiers));
+        self.time += 0.05;
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0))),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        let app = &mut self.app;
+        let mut output = self.ctx.run_ui(input, |ui| app.show(ui));
+        output.textures_delta.clear();
+    }
+
+    fn button(&self, pos: Pos2, pressed: bool) -> Event {
+        let modifiers = self.modifiers;
+        Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers }
+    }
+
+    fn click(&mut self, p: Pos2) {
+        self.frame(vec![Event::PointerMoved(p)]);
+        self.frame(vec![self.button(p, true)]);
+        self.frame(vec![self.button(p, false)]);
+    }
+
+    /// A separate click, not the second half of a double-click.
+    fn single_click(&mut self, p: Pos2) {
+        self.time += 2.0;
+        self.click(p);
+    }
+
+    fn drag(&mut self, from: Pos2, to: Pos2) {
+        self.time += 2.0;
+        self.frame(vec![Event::PointerMoved(from)]);
+        self.frame(vec![self.button(from, true)]);
+        self.frame(vec![Event::PointerMoved(from.lerp(to, 0.5))]);
+        self.frame(vec![Event::PointerMoved(to)]);
+        self.frame(vec![self.button(to, false)]);
+        self.frame(vec![]);
+    }
+
+    fn key(&mut self, key: Key, modifiers: Modifiers) {
+        self.modifiers = modifiers;
+        let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+        self.frame(vec![event(true)]);
+        self.frame(vec![event(false)]);
+        self.modifiers = Modifiers::NONE;
+        self.frame(vec![]);
+    }
+
+    fn note(&mut self, p: Pos2, text: &str) -> CardId {
+        self.time += 2.0;
+        self.click(p);
+        self.click(p);
+        self.frame(vec![]);
+        self.frame(vec![Event::Text(text.into())]);
+        self.key(Key::Escape, Modifiers::NONE);
+        assert!(self.app.editing.is_none());
+        self.app.board.cards.last().unwrap().id
+    }
+
+    fn pin(&self, id: CardId) -> Pos2 {
+        self.app.view.to_screen(self.app.board.card(id).unwrap().pin())
+    }
+}
+
+#[test]
+fn write_move_undo_and_redo() {
+    let mut h = Harness::new();
+    let id = h.note(pos2(400.0, 300.0), "Suspect");
+    assert_eq!(h.app.board.cards.len(), 1);
+    assert_eq!(h.app.board.card(id).unwrap().text, "Suspect");
+    let before = h.app.board.card(id).unwrap().pos;
+    h.drag(pos2(400.0, 300.0), pos2(500.0, 340.0));
+    let moved = h.app.board.card(id).unwrap().pos - before;
+    assert!((moved - vec2(100.0, 40.0)).length() < 0.1, "{moved:?}");
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.app.board.card(id).unwrap().pos, before);
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert!(h.app.board.cards.is_empty());
+    h.key(Key::Y, Modifiers::COMMAND);
+    h.key(Key::Y, Modifiers::COMMAND);
+    assert_ne!(h.app.board.card(id).unwrap().pos, before);
+}
+
+#[test]
+fn strings_connect_and_can_be_deleted() {
+    let mut h = Harness::new();
+    let a = h.note(pos2(300.0, 200.0), "A");
+    let b = h.note(pos2(800.0, 500.0), "B");
+    h.drag(h.pin(a), pos2(800.0, 520.0));
+    assert_eq!(h.app.board.links, [Link { from: a, to: b }]);
+    let middle = on_curve(&slack(h.pin(a), h.pin(b)), 0.5);
+    h.single_click(middle);
+    assert!(h.app.selected_link.is_some());
+    h.key(Key::Delete, Modifiers::NONE);
+    assert!(h.app.board.links.is_empty());
+    assert_eq!(h.app.board.cards.len(), 2);
+    // Letting go over empty board makes a new, connected note.
+    h.drag(h.pin(a), pos2(300.0, 600.0));
+    assert_eq!(h.app.board.cards.len(), 3);
+    assert_eq!(h.app.board.links.len(), 1);
+}
+
+#[test]
+fn branch_shortcut_and_moving_a_branch() {
+    let mut h = Harness::new();
+    let a = h.note(pos2(400.0, 200.0), "Root");
+    h.single_click(pos2(400.0, 200.0));
+    h.key(Key::B, Modifiers::NONE);
+    h.key(Key::Escape, Modifiers::NONE);
+    let child = h.app.board.links[0].to;
+    let before = h.app.board.card(child).unwrap().pos;
+    h.modifiers = Modifiers::COMMAND;
+    h.drag(pos2(400.0, 200.0), pos2(450.0, 200.0));
+    h.modifiers = Modifiers::NONE;
+    let moved = h.app.board.card(child).unwrap().pos - before;
+    assert!((moved - vec2(50.0, 0.0)).length() < 0.1, "{moved:?}");
+    h.app.board.card_mut(a).unwrap().collapsed = true;
+    h.frame(vec![]);
+    assert_eq!(h.app.board.hidden(), HashSet::from([child]));
+}
+
+#[test]
+fn shortcut_letters_stay_out_of_new_notes() {
+    let mut h = Harness::new();
+    let key = Event::Key {
+        key: Key::N,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    h.frame(vec![key, Event::Text("n".into())]);
+    h.frame(vec![]);
+    h.frame(vec![Event::Text("n".into())]);
+    assert_eq!(h.app.board.cards.len(), 1);
+    assert_eq!(h.app.board.cards[0].text, "n");
+}
+
+#[test]
+fn paste_images_and_text() {
+    let mut h = Harness::new();
+    let img = egui::ColorImage::filled([40, 20], Color32::RED);
+    h.frame(vec![Event::PasteImage(Arc::new(img))]);
+    assert!(matches!(h.app.board.cards[0].content, Content::Image(_)));
+    let size = h.app.board.cards[0].size;
+    assert_eq!(size, vec2(276.0, 170.0));
+    h.frame(vec![Event::Paste("A long clue. ".repeat(60))]);
+    assert_eq!(h.app.board.cards.len(), 2);
+    assert!(h.app.board.cards[1].size.y > 300.0);
+}
+
+#[test]
+fn zoom_keeps_the_point_under_the_cursor() {
+    let mut view = View { pan: vec2(30.0, -20.0), zoom: 1.0 };
+    let at = pos2(333.0, 222.0);
+    let world = view.to_world(at);
+    view.zoom_at(at, 2.5);
+    assert!(view.to_screen(world).distance(at) < 0.01);
+}
+
+#[test]
+fn new_board_asks_before_discarding() {
+    let mut h = Harness::new();
+    h.note(pos2(400.0, 300.0), "x");
+    h.key(Key::N, Modifiers::COMMAND);
+    assert!(h.app.confirm == Some(Leave::New));
+    assert_eq!(h.app.board.cards.len(), 1);
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(h.app.confirm.is_none());
+}
+
+/// Writes a sample board: `SAMPLE_BOARD=/some/file.board cargo test -- --ignored`
+#[test]
+#[ignore]
+fn write_sample_board() {
+    let mut h = Harness::new();
+    let a = h.note(pos2(400.0, 200.0), "Whiteboard Planner\n\nWhat are we building?");
+    let b = h.note(pos2(200.0, 450.0), "Canvas\nPan, zoom, strings");
+    let c = h.note(pos2(500.0, 480.0), "Planning\nStatuses, due dates");
+    let pixels = (0..300 * 200)
+        .map(|i| Color32::from_rgb((i % 300 * 255 / 300) as u8, (i / 300) as u8, 140))
+        .collect();
+    let img = egui::ColorImage::new([300, 200], pixels);
+    h.app.add_image(photo::encode_png(&img).unwrap(), h.app.view.to_world(pos2(850.0, 300.0))).unwrap();
+    let d = h.app.board.cards.last_mut().unwrap();
+    d.text = "Evidence #1".into();
+    let d = d.id;
+    for (from, to) in [(a, b), (a, c), (a, d)] {
+        h.app.board.link(from, to);
+    }
+    h.app.board.card_mut(c).unwrap().content = Content::Note { color: 2 };
+    h.app.board.save(Path::new(&std::env::var("SAMPLE_BOARD").unwrap())).unwrap();
+}

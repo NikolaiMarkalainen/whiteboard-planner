@@ -1,0 +1,26 @@
+# Whiteboard Planner
+
+A native desktop pinboard for planning projects: notes and photos on an endless
+corkboard, tied together with string. Written in Rust with [egui](https://github.com/emilk/egui).
+
+```bash
+cargo run --release
+```
+
+## Controls
+
+| Action | How |
+|---|---|
+| Move around | Scroll, or drag empty board |
+| Zoom | Ctrl+scroll or pinch; `F` fits the whole board |
+| New note | Double-click empty board, or `N` |
+| Edit a note or caption | Double-click it; `Esc` to finish |
+| Add images | Drop files, paste with Ctrl+V, or "Add images" |
+| Tie a string | Drag from a card's pin to another card, or to empty board for a new note |
+| Add a branch | Select a card and press `B` |
+| Move a whole branch | Ctrl+drag its top card |
+| Select several | Ctrl+click, or Shift+drag a box |
+| Delete | Select a card or string, then `Del` |
+| Undo / redo | Ctrl+Z / Ctrl+Shift+Z |
+
+Boards are saved as single `.board` files (SQLite) with the original images inside.
