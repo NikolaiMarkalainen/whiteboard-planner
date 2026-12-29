@@ -145,6 +145,20 @@ fn strings_connect_and_can_be_deleted() {
     let middle = h.app.string_on_screen((a, Some(b))).unwrap()[12];
     h.single_click(middle);
     assert!(h.app.selected_link.is_some());
+    // Its label can be clicked too, and typing one doesn't trigger shortcuts.
+    h.frame(vec![]);
+    let field = h
+        .ctx
+        .read_response(egui::Id::unique("string-label"))
+        .unwrap();
+    h.single_click(field.rect.center());
+    h.frame(vec![Event::Text("blocks".into())]);
+    assert_eq!(h.app.board.links[0].label, "blocks");
+    h.key(Key::Escape, Modifiers::NONE);
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(h.app.selected_link.is_none());
+    h.single_click(middle + vec2(0.0, 18.0));
+    assert!(h.app.selected_link.is_some());
     h.key(Key::Delete, Modifiers::NONE);
     assert!(h.app.board.links.is_empty());
     assert_eq!(h.app.board.cards.len(), 2);
@@ -636,6 +650,88 @@ fn notes_link_to_files_and_grow_to_fit() {
     assert_eq!(h.app.board.cards[1].targets.len(), 1);
 }
 
+#[test]
+fn groups_are_copied_with_their_strings_and_drawings() {
+    let mut h = Harness::new();
+    let a = h.note(pos2(300.0, 200.0), "A");
+    let b = h.note(pos2(550.0, 200.0), "B");
+    let other = h.note(pos2(800.0, 200.0), "Other");
+    h.app.board.link(a, b);
+    h.app.board.link(b, other);
+    let world = |h: &Harness, p| h.app.view.to_world(p);
+    let line = vec![world(&h, pos2(250.0, 330.0)), world(&h, pos2(350.0, 330.0))];
+    h.app.board.ink.push(Ink::new(line, INK, 4.0));
+    h.frame(vec![]);
+    h.app.selection = HashSet::from([a, b]);
+    h.app.ink_selection = BTreeSet::from([0]);
+
+    h.frame(vec![Event::Copy]);
+    let copied = h.app.clip_text().to_owned();
+    assert_eq!(copied, "A\n\nB");
+    let to = pos2(600.0, 550.0);
+    h.frame(vec![Event::PointerMoved(to)]);
+    h.frame(vec![Event::Paste(copied.replace('\n', "\r\n"))]);
+    h.frame(vec![]);
+    let board = &h.app.board;
+    assert_eq!(
+        (board.cards.len(), board.links.len(), board.ink.len()),
+        (5, 3, 2)
+    );
+    let bounds = h.app.selection_bounds().unwrap();
+    assert!((bounds.center() - world(&h, to)).length() < 1.0);
+    let link = board.links.last().unwrap();
+    assert!(h.app.selection.contains(&link.from) && h.app.selection.contains(&link.to));
+
+    // One undo step, and the originals never moved.
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.app.board.cards.len(), 3);
+    h.app.select_only(other);
+    h.key(Key::D, Modifiers::COMMAND);
+    assert_eq!(h.app.board.cards.len(), 4);
+    assert_eq!(h.app.board.cards[3].text, "Other");
+    // Text copied somewhere else still becomes a note.
+    h.frame(vec![Event::Paste("From a browser".into())]);
+    assert_eq!(h.app.board.cards.last().unwrap().text, "From a browser");
+    h.app.selection = HashSet::from([a, b]);
+    h.frame(vec![Event::Cut]);
+    assert!(h.app.board.card(a).is_none() && h.app.board.card(b).is_none());
+}
+
+#[test]
+fn search_flies_to_matches_even_in_folded_branches() {
+    let mut h = Harness::new();
+    let a = h.note(pos2(300.0, 200.0), "Budget");
+    let b = h.note(pos2(800.0, 500.0), "Next year's BUDGET");
+    h.app.board.link(a, b);
+    h.app.board.card_mut(a).unwrap().collapsed = true;
+    h.frame(vec![]);
+    h.key(Key::F, Modifiers::COMMAND);
+    h.frame(vec![Event::Text("budget".into())]);
+    for _ in 0..15 {
+        h.frame(vec![]);
+    }
+    let centered = |h: &Harness, id| {
+        let at = h
+            .app
+            .view
+            .to_screen(h.app.board.card(id).unwrap().rect().center());
+        assert!((at - h.app.canvas.center()).length() < 1.0, "{at:?}");
+    };
+    centered(&h, a);
+    assert_eq!(h.app.found(), [a, b]);
+    // Typing in the search bar mustn't trigger shortcuts like N or B.
+    assert_eq!(h.app.board.cards.len(), 2);
+    h.key(Key::Enter, Modifiers::NONE);
+    for _ in 0..15 {
+        h.frame(vec![]);
+    }
+    assert!(h.app.board.hidden().is_empty());
+    centered(&h, b);
+    assert_eq!(h.app.single_selection(), Some(b));
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(h.app.search.is_none());
+}
+
 /// Writes a board that shows the planning features: `PLAN_BOARD=/some/file.board`
 #[test]
 #[ignore]
@@ -691,6 +787,10 @@ fn write_plan_board() {
         .add_targets(&ctx, ids[4], targets.map(String::from).to_vec());
     h.app.board.link(ids[0], ids[1]);
     h.app.board.link(ids[1], ids[4]);
+    h.app.board.link(ids[1], ids[2]);
+    h.app.board.links[0].label = "blocks".into();
+    h.app.board.links[2].label = "leads to".into();
+    h.app.board.links[2].color = Some(Color32::from_rgb(40, 100, 210));
     h.app.board.save(Path::new(&path)).unwrap();
 }
 

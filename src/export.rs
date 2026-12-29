@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{Color32, ColorImage, Pos2, Rect};
 
-use crate::board::{Board, Card, CardId, Content, Error, NOTE_COLORS};
+use crate::board::{Board, Card, CardId, Content, Error, Link, NOTE_COLORS};
 use crate::photo;
 use crate::planning::{self, Status};
 
@@ -115,11 +115,18 @@ fn picture(board: &Board) -> Option<(ColorImage, Rect, f32)> {
     Some((ColorImage::new([width, height], pixels), area, scale))
 }
 
+fn color_name(color: Color32) -> String {
+    match NOTE_COLORS.iter().position(|c| *c == color) {
+        Some(i) => COLOR_NAMES[i].into(),
+        None => format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b()),
+    }
+}
+
 fn markdown(board: &Board, name: &str, images: &[(CardId, String)]) -> String {
     let mut out = format!(
         "# Whiteboard: {name}\n\n\
          A pinboard of {} cards joined by {} strings. A string runs from a parent card to a \
-         branch of it. Positions are x, y of the top-left corner; x grows rightwards and y \
+         branch of it; words written on a string are in quotes. Positions are x, y of the top-left corner; x grows rightwards and y \
          grows downwards, so nearby cards were probably placed together on purpose.\n\n\
          ## Outline\n\n",
         board.cards.len(),
@@ -145,32 +152,30 @@ fn markdown(board: &Board, name: &str, images: &[(CardId, String)]) -> String {
     }
 
     out.push_str("\n## Cards\n");
-    let list = |ids: Vec<CardId>| match ids.is_empty() {
+    let list = |ends: Vec<(CardId, &Link)>| match ends.is_empty() {
         true => "none".to_owned(),
-        false => ids
+        false => ends
             .iter()
-            .map(|id| format!("#{id}"))
+            .map(|(id, link)| {
+                let label = link.label.trim();
+                let label = match label.is_empty() {
+                    true => String::new(),
+                    false => format!(" \"{label}\""),
+                };
+                let color = link.color.map(color_name);
+                let color = color.map_or(String::new(), |c| format!(" ({c} string)"));
+                format!("#{id}{label}{color}")
+            })
             .collect::<Vec<_>>()
             .join(", "),
     };
     for card in &cards {
-        let parents = board
-            .links
-            .iter()
-            .filter(|l| l.to == card.id)
-            .map(|l| l.from)
-            .collect();
-        let branches = board
-            .links
-            .iter()
-            .filter(|l| l.from == card.id)
-            .map(|l| l.to)
-            .collect();
+        let parents = board.links.iter().filter(|l| l.to == card.id);
+        let parents = parents.map(|l| (l.from, l)).collect();
+        let branches = board.links.iter().filter(|l| l.from == card.id);
+        let branches = branches.map(|l| (l.to, l)).collect();
         let kind = match &card.content {
-            Content::Note { color } => match NOTE_COLORS.iter().position(|c| c == color) {
-                Some(i) => format!("{} note", COLOR_NAMES[i]),
-                None => format!("#{:02x}{:02x}{:02x} note", color.r(), color.g(), color.b()),
-            },
+            Content::Note { color } => format!("{} note", color_name(*color)),
             Content::Image(_) => "image".into(),
             Content::Text { .. } => "plain text".into(),
             Content::Area { .. } => "named area".into(),
@@ -290,6 +295,13 @@ mod tests {
         board.link(1, 2);
         board.link(2, 3);
         board.link(1, 3);
+        board.links[2].label = "blocks".into();
+        board.links[2].color = Some(Color32::from_rgb(1, 2, 255));
+        let card = board.card_mut(4).unwrap();
+        card.text = "[x] One\n[ ] Two".into();
+        card.status = Some(Status::Doing);
+        card.due = "2001-02-03".parse().ok();
+        card.targets = vec!["https://example.com".into()];
 
         let dir = tempfile::tempdir().unwrap();
         let path = export(&board, "Case", &dir.path().join("out")).unwrap();
@@ -297,12 +309,22 @@ mod tests {
         assert!(
             text.contains(
                 "- #1 Root\n  - #2 Child\n    - #3 [image] Evidence\n  \
-                 - #3 [image] Evidence (see above)\n- #4 (no text)\n"
+                 - #3 [image] Evidence (see above)\n- #4 [x] One\n"
             ),
             "{text}"
         );
         assert!(text.contains("````text\nChild\n```\ncode\n````"), "{text}");
-        assert!(text.contains("- Parents: #2, #1\n") && text.contains("- Type: blue note"));
+        assert!(
+            text.contains("- Parents: #2, #1 \"blocks\" (#0102ff string)\n")
+                && text.contains("- Type: blue note")
+        );
+        assert!(
+            text.contains(
+                "- Status: doing\n- Due: 2001-02-03 (late)\n- Checklist: 1 of 2 done\n\
+                 - Link: <https://example.com>\n"
+            ),
+            "{text}"
+        );
         assert!(text.contains("![Card #3](images/card-3.png)"));
         assert!(text.contains("![Card #1](images/card-1-attachment-2.png)"));
         assert!(

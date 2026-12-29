@@ -24,6 +24,7 @@ cargo run --release
 | Enlarge an image | Click a thumbnail, or double-click a photo |
 | Colour notes | "Note colour" in the toolbar; also sets the colour of new notes |
 | Tie a string | Drag from a card's pin to another card, or to empty board for a new note |
+| Write on a string | Click the string, then type in the toolbar; its colour and direction are there too |
 | Make the strings swing | Click empty board near them, or move a card |
 | Add a branch | Select a card and press `B` |
 | Move a whole branch | Ctrl+drag its top card |
@@ -38,6 +39,9 @@ cargo run --release
 | Expand the board | "Expand" in the toolbar, drag any side of the frame, or just put something past the edge |
 | Select several notes and drawings | `M` or "Select area", then drag a box; or Ctrl+click, or Shift+drag |
 | Move a selection | Drag anything in it |
+| Copy, cut, paste | Ctrl+C, Ctrl+X, Ctrl+V; strings between the copied cards come along |
+| Duplicate | Ctrl+D |
+| Find a word | Ctrl+F; Enter flies to the next match |
 | Delete | Select a card or string, then `Del` |
 | Undo / redo | Ctrl+Z / Ctrl+Shift+Z |
 

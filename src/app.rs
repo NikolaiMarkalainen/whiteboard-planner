@@ -1,6 +1,9 @@
 //! The window: toolbar, canvas, and everything you can do with the mouse and keyboard.
 
+mod clipboard;
 mod notes;
+mod search;
+mod strings;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -35,7 +38,8 @@ const FONT_SIZE: f32 = 16.0;
 const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.05..=5.0;
 const UNDO_LIMIT: usize = 200;
 
-const STRING: Color32 = Color32::from_rgb(190, 24, 32);
+/// The badge on a folded branch.
+const FOLDED: Color32 = Color32::from_rgb(190, 24, 32);
 const SELECTED: Color32 = Color32::from_rgb(40, 120, 240);
 /// Thumbnails of images attached to a note.
 const THUMB: f32 = 46.0;
@@ -247,6 +251,10 @@ pub struct App {
     viewer: Option<(CardId, Option<usize>)>,
 
     textures: Textures,
+    clip: clipboard::Clip,
+    /// Only while the search bar is open.
+    search: Option<search::Search>,
+    flight: Option<search::Flight>,
     /// Kept up to date for due dates.
     today: chrono::NaiveDate,
     /// The web address being typed in the link menu.
@@ -298,6 +306,9 @@ impl Default for App {
             lamp_color: LIGHT_COLORS[0],
             viewer: None,
             textures: Textures::default(),
+            clip: Default::default(),
+            search: None,
+            flight: None,
             today: planning::today(),
             link_text: String::new(),
             dialog: None,
@@ -337,6 +348,7 @@ impl App {
             text_size: self.text_size,
             note_color: self.note_color,
             lamp_color: self.lamp_color,
+            clip: std::mem::take(&mut self.clip),
             title: std::mem::take(&mut self.title),
             ..Self::default()
         };
@@ -792,6 +804,7 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.canvas(ui));
+        self.search_bar(&ctx);
         self.view_image(&ctx);
         self.confirm_dialog(&ctx);
 
@@ -840,6 +853,9 @@ impl App {
                 }
             }
         }
+        if pressed(CTRL, Key::F) {
+            self.open_search();
+        }
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         let dropped: Vec<PathBuf> = dropped.iter().map(|f| f.path().to_owned()).collect();
         self.receive_files(ctx, &dropped, at);
@@ -851,6 +867,8 @@ impl App {
             self.step_history(false);
         } else if pressed(CTRL, Key::Z) {
             self.step_history(true);
+        } else if pressed(CTRL, Key::D) {
+            self.duplicate();
         } else if pressed(CTRL, Key::A) {
             let hidden = self.board.hidden();
             let ids = self.board.cards.iter().map(|c| c.id);
@@ -859,6 +877,8 @@ impl App {
         } else if pressed(Modifiers::NONE, Key::Delete) || pressed(Modifiers::NONE, Key::Backspace)
         {
             self.delete_selected();
+        } else if self.search.is_some() && pressed(Modifiers::NONE, Key::Escape) {
+            self.search = None;
         } else if pressed(Modifiers::NONE, Key::Escape) {
             self.clear_selection();
             self.selected_link = None;
@@ -898,7 +918,14 @@ impl App {
         }
 
         for event in ctx.input(|i| i.events.clone()) {
-            if let egui::Event::Paste(text) = event {
+            if let egui::Event::Copy = event {
+                self.copy(ctx);
+            } else if let egui::Event::Cut = event {
+                self.cut(ctx);
+            } else if let egui::Event::Paste(text) = event {
+                if self.paste_cards(&text, at) {
+                    continue;
+                }
                 match photo::paths_in_text(&text) {
                     Some(paths) => self.receive_files(ctx, &paths, at),
                     None => {
@@ -1031,6 +1058,10 @@ impl App {
         {
             self.fit_requested = true;
         }
+        let hint = "Find a word on the board and fly to it (Ctrl+F)";
+        if ui.button("Find").on_hover_text(hint).clicked() {
+            self.open_search();
+        }
     }
 
     /// The tools, and what can be done with whatever is selected.
@@ -1055,6 +1086,7 @@ impl App {
             ui.separator();
         }
         self.note_tools(ui);
+        self.string_tools(ui);
         if let Some(id) = self.single_selection() {
             if ui.button("Add branch").on_hover_text("B").clicked() {
                 self.add_branch(id);
@@ -1068,6 +1100,9 @@ impl App {
                     card.collapsed = !card.collapsed;
                 }
             }
+        }
+        if anything && ui.button("Duplicate").on_hover_text("Ctrl+D").clicked() {
+            self.duplicate();
         }
         if (anything || self.selected_link.is_some())
             && ui.button("Delete").on_hover_text("Del").clicked()
@@ -1395,6 +1430,7 @@ impl App {
             }
         }
 
+        self.fly(ui);
         let hidden = self.board.hidden();
         self.selection.retain(|id| !hidden.contains(id));
         self.pointer(ui, &response, &hidden);
@@ -1778,26 +1814,6 @@ impl App {
         }
     }
 
-    fn string_at(&self, p: Pos2, hidden: &HashSet<CardId>) -> Option<(CardId, CardId)> {
-        let near = |l: &&Link| {
-            let visible = !hidden.contains(&l.from) && !hidden.contains(&l.to);
-            visible
-                && self
-                    .string_on_screen((l.from, Some(l.to)))
-                    .is_some_and(|points| {
-                        points
-                            .windows(2)
-                            .any(|w| distance_to_segment(p, w[0], w[1]) < 6.0)
-                    })
-        };
-        self.board.links.iter().rev().find(near).map(Link::ends)
-    }
-
-    fn string_on_screen(&self, key: RopeKey) -> Option<Vec<Pos2>> {
-        let points = self.physics.points(key)?;
-        Some(points.iter().map(|p| self.view.to_screen(*p)).collect())
-    }
-
     /// Lets the visible strings follow their cards and swing.
     fn simulate(&mut self, ui: &Ui, hidden: &HashSet<CardId>) {
         let mut strings = vec![];
@@ -2132,21 +2148,29 @@ impl App {
         self.begin_move(start, modifiers.command)
     }
 
-    /// Picks up everything selected, and with `branches` also what hangs below it.
-    fn begin_move(&mut self, start: Pos2, branches: bool) -> Drag {
-        let mut moving = self.with_collapsed_branches(self.selection.clone());
+    /// Everything that goes along with the selection: cards, and drawings by position.
+    fn carried(&self, branches: bool) -> (HashSet<CardId>, BTreeSet<usize>) {
+        let mut cards = self.selection.clone();
         if branches {
             for id in &self.selection {
-                moving.extend(self.board.descendants(*id));
+                cards.extend(self.board.descendants(*id));
             }
         }
+        (
+            self.with_collapsed_branches(cards),
+            self.ink_selection.clone(),
+        )
+    }
+
+    /// Picks up everything selected, and with `branches` also what hangs below it.
+    fn begin_move(&mut self, start: Pos2, branches: bool) -> Drag {
+        let (moving, ink) = self.carried(branches);
         self.board.raise(&moving);
         let cards = self.board.cards.iter().filter(|c| moving.contains(&c.id));
         Drag::Move {
             start,
             cards: cards.map(|c| (c.id, c.pos)).collect(),
-            ink: self
-                .ink_selection
+            ink: ink
                 .iter()
                 .map(|i| (*i, self.board.ink[*i].clone()))
                 .collect(),
@@ -2325,7 +2349,7 @@ impl App {
                 let at = rect.center_bottom();
                 let galley = painter.layout_no_wrap(format!("+{count}"), font, Color32::WHITE);
                 let badge = Rect::from_center_size(at, galley.size() + vec2(12.0, 4.0));
-                painter.rect_filled(badge, badge.height() / 2.0, STRING);
+                painter.rect_filled(badge, badge.height() / 2.0, FOLDED);
                 painter.galley(badge.center() - galley.size() / 2.0, galley, Color32::WHITE);
             }
             if self.selection.contains(&card.id) {
@@ -2352,16 +2376,7 @@ impl App {
             self.paint_ink(painter, points, self.pen_color(), self.pen_width);
         }
 
-        for link in &self.board.links {
-            if let Some(points) = self.string_on_screen((link.from, Some(link.to))) {
-                let color = if self.selected_link == Some(link.ends()) {
-                    SELECTED
-                } else {
-                    STRING
-                };
-                self.paint_string(painter, points, color);
-            }
-        }
+        self.paint_strings(painter);
         for card in self.board.cards.iter().filter(|c| !hidden.contains(&c.id)) {
             if self.shows_pin(card) {
                 let pin = self.view.to_screen(card.pin());
@@ -2380,6 +2395,7 @@ impl App {
         if let Some((pos, color)) = lamp {
             surface::paint_lamp(painter, pos, area, zoom, color);
         }
+        self.paint_found(painter, hidden);
         self.paint_squeak(ui, painter);
         self.paint_snore(ui, painter);
 
@@ -2412,9 +2428,7 @@ impl App {
                     painter.circle_stroke(p, r, Stroke::new(1.0, Color32::WHITE));
                 }
                 Drag::String { from } => {
-                    if let Some(points) = self.string_on_screen((from, None)) {
-                        self.paint_string(painter, points, STRING);
-                    }
+                    self.paint_loose_string(painter, from);
                 }
                 Drag::Select { start, .. } => {
                     let area = Rect::from_two_pos(self.view.to_screen(start), p);
@@ -2439,22 +2453,6 @@ impl App {
         painter.circle_filled(points[points.len() - 1], width / 2.0, color);
         if points.len() > 1 {
             painter.line(points, Stroke::new(width, color));
-        }
-    }
-
-    fn paint_string(&self, painter: &egui::Painter, points: Vec<Pos2>, color: Color32) {
-        let width = (2.5 * self.view.zoom).clamp(1.2, 6.0);
-        // An arrowhead halfway along shows which card is the branch.
-        let middle = points.len() / 2;
-        let along = (points[middle + 1] - points[middle - 1]).normalized();
-        let tip = points[middle] + along * width * 2.5;
-        let back = tip - along * width * 5.0;
-        let side = along.rot90() * width * 2.0;
-        let long_enough = points[0].distance(points[points.len() - 1]) > 40.0;
-        surface::paint_thread(painter, points, color, width, self.light());
-        if long_enough {
-            let head = vec![tip, back + side, back - side];
-            painter.add(Shape::convex_polygon(head, color, Stroke::NONE));
         }
     }
 
