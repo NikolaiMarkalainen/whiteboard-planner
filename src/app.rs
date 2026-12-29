@@ -1457,7 +1457,7 @@ impl App {
 
     fn toggle_duck(&mut self) {
         let area = self.board.area;
-        let spot = pos2(area.max.x - area.width() * 0.15, area.min.y);
+        let spot = area.max - Vec2::splat(surface::DUCK * 1.3);
         self.board.duck = match self.board.duck {
             Some(_) => None,
             None => Some(Duck {
@@ -1501,11 +1501,13 @@ impl App {
         let (Some(duck), Some(Duck { pose, .. })) = (self.duck(), self.board.duck) else {
             return;
         };
-        // Twice as fine as the screen, for smooth edges.
+        // Finer than the screen, but coarser while it moves and is drawn every frame.
+        let resting = matches!(self.drag, Drag::None) && self.squeeze.amount.fract() == 0.0;
+        let detail = if resting { 1.4 } else { 0.75 };
         let points = 2.0 * duck::EXTENT * surface::DUCK * self.view.zoom;
-        let pixels = (points * ctx.pixels_per_point() * 2.0 / 32.0).ceil() as usize * 32;
+        let pixels = (points * ctx.pixels_per_point() * detail / 16.0).ceil() as usize * 16;
         let picture = DuckPicture {
-            size: pixels.clamp(32, 320),
+            size: pixels.clamp(32, if resting { 512 } else { 256 }),
             squeeze: self.squeeze.amount,
             pose,
             light: surface::light_on_duck(self.view.to_screen(duck), self.light()),
@@ -1546,8 +1548,9 @@ impl App {
             return;
         }
         let zoom = self.view.zoom;
-        let p = self.view.to_screen(duck) + vec2(-62.0, -14.0 - 30.0 * t) * zoom;
-        let font = FontId::proportional((24.0 * zoom).max(12.0));
+        let p = self.view.to_screen(duck)
+            + vec2(-0.95 * surface::DUCK, -0.7 * surface::DUCK - 40.0 * t) * zoom;
+        let font = FontId::proportional((36.0 * zoom).max(12.0));
         let fade = 1.0 - t * t;
         let shade = Color32::from_black_alpha(170).gamma_multiply(fade);
         let color = Color32::from_rgb(255, 226, 90).gamma_multiply(fade);
@@ -1760,7 +1763,7 @@ impl App {
                         // It hops onto the frame when it comes close.
                         let spot = world + *offset;
                         let edge = surface::perch(self.board.area, spot);
-                        duck.perched = edge.distance(spot) < 24.0;
+                        duck.perched = edge.distance(spot) < 40.0;
                         duck.pos = if duck.perched { edge } else { spot };
                     }
                 }

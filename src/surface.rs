@@ -669,15 +669,23 @@ pub fn paint_lamplight(
 }
 
 /// Half the width of the rubber duck, in board units.
-pub const DUCK: f32 = 38.0;
+pub const DUCK: f32 = 100.0;
 
-/// The spot on top of the frame closest to `p`, for the duck to stand on.
+/// The spot closest to `p` for the duck to stand on: on top of the frame, or inside on
+/// its lower edge.
 pub fn perch(area: Rect, p: Pos2) -> Pos2 {
     let x = p.x.clamp(
         area.min.x + DUCK,
         (area.max.x - DUCK).max(area.min.x + DUCK),
     );
-    pos2(x, area.min.y - FRAME * 0.8 - 0.8 * DUCK)
+    let above = area.min.y - FRAME * 0.8 - 0.8 * DUCK;
+    let inside = area.max.y + FRAME * 0.3 - 0.8 * DUCK;
+    let closest = if (p.y - above).abs() < (p.y - inside).abs() {
+        above
+    } else {
+        inside
+    };
+    pos2(x, closest)
 }
 
 /// Which way the light comes from, for the 3D duck.
@@ -696,9 +704,9 @@ pub fn paint_duck(painter: &Painter, center: Pos2, zoom: f32, light: Light, duck
     let rect = Rect::from_center_size(center, Vec2::splat(2.0 * EXTENT * unit));
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     // Its own outline in black, blurred by spreading copies of it around.
-    let shadow = light.cast(center, 0.05, vec2(5.0, 8.0) * zoom);
+    let shadow = light.cast(center, 0.08, vec2(11.0, 13.0) * zoom);
     for i in 0..16 {
-        let spread = Vec2::angled(i as f32 * 2.4) * (i as f32 / 16.0).sqrt() * 6.0 * zoom;
+        let spread = Vec2::angled(i as f32 * 2.4) * (i as f32 / 16.0).sqrt() * 13.0 * zoom;
         let faint = Color32::from_black_alpha(17);
         painter.image(duck, rect.translate(shadow + spread), uv, faint);
     }

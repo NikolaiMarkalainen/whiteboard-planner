@@ -18,7 +18,7 @@ cargo run -- export <file.board> <output folder>
 - `src/app.rs`: toolbar, canvas, mouse and keyboard. Undo compares board snapshots, so
   changing `self.board` is enough to get an undo step.
 - `src/color_wheel.rs`: the one colour picker. Use it for anything with a colour.
-- `src/duck.rs`: the rubber duck, a ray-traced 3D model drawn to a texture.
+- `src/duck.rs`: the rubber duck, a smooth 3D model, ray-marched to a texture.
 - `src/surface.rs`: board textures, frame, paper, pins, thread and shadows.
 - `src/physics.rs`: how strings swing and the duck squashes. Visual only; never saved or undone.
 - `src/export.rs`: Markdown export.

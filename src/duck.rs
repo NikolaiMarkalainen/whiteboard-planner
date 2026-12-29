@@ -1,4 +1,5 @@
-//! The rubber duck: a small 3D model made of ellipsoids. Unturned, it looks at the user.
+//! The rubber duck: a small 3D model, drawn by following a ray of sight for each pixel.
+//! Unturned, it looks at the user.
 
 use eframe::egui::{Color32, ColorImage};
 use std::ops::{Add, Mul, Sub};
@@ -6,9 +7,9 @@ use std::ops::{Add, Mul, Sub};
 /// The picture covers -EXTENT to EXTENT, where the duck is about 1.6 tall.
 pub const EXTENT: f32 = 1.4;
 /// The lowest point of the duck.
-const FLOOR: f32 = -0.78;
+const FLOOR: f32 = -0.73;
 /// Seen from slightly above, in radians.
-const TILT: f32 = 0.24;
+const TILT: f32 = 0.14;
 
 /// x points right, y up and z towards the user.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,137 +69,255 @@ impl Pose {
     }
 }
 
-struct Part {
-    center: Vec3,
-    radii: Vec3,
-    /// Colour in shadow and in light, from 0 to 1.
-    dark: Vec3,
-    lit: Vec3,
+/// Blends two shapes into one, rounding the seam over about `k`.
+fn blend(a: f32, b: f32, k: f32) -> f32 {
+    let h = (k - (a - b).abs()).max(0.0) / k;
+    a.min(b) - h * h * k * 0.25
 }
 
-impl Part {
-    /// Distance along the ray to where it enters.
-    fn hit(&self, from: Vec3, direction: Vec3) -> Option<f32> {
-        let (o, d) = (
-            (from - self.center).per(self.radii),
-            direction.per(self.radii),
-        );
-        let (a, b, c) = (d.dot(d), o.dot(d), o.dot(o) - 1.0);
-        let root = b * b - a * c;
-        (root >= 0.0).then(|| (-b - root.sqrt()) / a)
+fn length(v: Vec3) -> f32 {
+    v.dot(v).sqrt()
+}
+
+/// Distance to an ellipsoid; exact enough near its surface.
+fn ellipsoid(p: Vec3, center: Vec3, radii: Vec3) -> f32 {
+    let q = (p - center).per(radii);
+    let far = length(q);
+    far * (far - 1.0) / length(q.per(radii)).max(1e-6)
+}
+
+/// Distance to a rod with a different thickness at each end.
+fn rod(p: Vec3, a: Vec3, b: Vec3, thick_a: f32, thick_b: f32) -> f32 {
+    let along = b - a;
+    let t = ((p - a).dot(along) / along.dot(along)).clamp(0.0, 1.0);
+    let taper = t * t * (3.0 - 2.0 * t);
+    length(p - a - along * t) - (thick_a + (thick_b - thick_a) * taper)
+}
+
+/// The duck before it is squashed, turned or lit, moulded in one piece like a real one.
+/// `held` runs from 0 to 1 as it is squeezed.
+#[derive(Clone, Copy)]
+struct Model {
+    held: f32,
+}
+
+impl Model {
+    fn body(self, p: Vec3) -> f32 {
+        // Left and right are the same.
+        let side = Vec3(p.0.abs(), p.1, p.2);
+        let belly = ellipsoid(p, Vec3(0.0, -0.31, -0.03), Vec3(0.66, 0.47, 0.76));
+        let head = ellipsoid(p, Vec3(0.0, 0.45, 0.2), Vec3(0.42, 0.43, 0.42));
+        // The tail sweeps up to a rounded point.
+        let raised = Vec3(p.0, p.1 + 0.8 * (p.2 + 0.6), p.2);
+        let tail = ellipsoid(raised, Vec3(0.0, -0.08, -0.6), Vec3(0.25, 0.18, 0.37)) * 0.75;
+        // The back of the wing sweeps up.
+        let swept = Vec3(side.0, side.1 + 0.28 * (side.2 + 0.1), side.2);
+        let wing = ellipsoid(swept, Vec3(0.55, -0.25, -0.12), Vec3(0.12, 0.17, 0.36));
+        let tuft = rod(p, Vec3(0.0, 0.82, 0.18), Vec3(0.0, 0.885, 0.1), 0.09, 0.065);
+        let shape = blend(blend(belly, tail, 0.25), head, 0.24);
+        let shape = blend(blend(shape, wing, 0.09), tuft, 0.1);
+        // Cut flat underneath, with a rounded edge.
+        -blend(-shape, p.1 - FLOOR, 0.12)
+    }
+
+    /// Distance to the bill, and whether that is the inside of the mouth.
+    fn bill(self, p: Vec3) -> (f32, bool) {
+        let gape = 0.05 * self.held;
+        let out = (p.2 - 0.6).max(0.0);
+        // The upper half arches over, the lower is a scoop, and both curl at the tip.
+        let bent = Vec3(p.0, p.1 + 0.9 * p.0 * p.0 - 1.3 * out * out, p.2);
+        let upper = ellipsoid(bent, Vec3(0.0, 0.45 + gape, 0.58), Vec3(0.31, 0.065, 0.3));
+        let bent = Vec3(p.0, p.1 - 1.0 * p.0 * p.0 + 0.5 * out * out, p.2);
+        let lower = ellipsoid(bent, Vec3(0.0, 0.265 - gape, 0.55), Vec3(0.29, 0.06, 0.25));
+        let inside = Vec3(0.23, 0.085 + gape, 0.17);
+        let mouth = ellipsoid(p, Vec3(0.0, 0.36, 0.52), inside);
+        let bill = blend(upper, lower, 0.05);
+        (mouth.min(bill), mouth < bill)
+    }
+
+    fn distance(self, p: Vec3) -> f32 {
+        self.body(p).min(self.bill(p).0)
+    }
+
+    /// Never too long, and quicker: away from the bill, a ball around it will do.
+    fn rough_distance(self, p: Vec3) -> f32 {
+        let ball = length(p - Vec3(0.0, 0.36, 0.6)) - 0.45;
+        match ball > 0.15 {
+            true => self.body(p).min(ball),
+            false => self.distance(p),
+        }
+    }
+
+    fn normal(self, p: Vec3) -> Vec3 {
+        let corners = [
+            Vec3(1.0, -1.0, -1.0),
+            Vec3(-1.0, -1.0, 1.0),
+            Vec3(-1.0, 1.0, -1.0),
+            Vec3(1.0, 1.0, 1.0),
+        ];
+        let slopes = corners.map(|c| c * self.distance(p + c * 0.003));
+        slopes
+            .into_iter()
+            .fold(Vec3(0.0, 0.0, 0.0), |a, b| a + b)
+            .normalized()
+    }
+
+    /// Colour in shadow and in light from 0 to 1, and how shiny it is.
+    fn paint(self, p: Vec3) -> (Vec3, Vec3, f32) {
+        let (bill, mouth) = self.bill(p);
+        if bill < self.body(p) {
+            return match mouth {
+                true => (Vec3(0.24, 0.03, 0.02), Vec3(0.60, 0.13, 0.06), 0.3),
+                false => (Vec3(0.62, 0.13, 0.04), Vec3(0.98, 0.40, 0.13), 1.0),
+            };
+        }
+        let yellow = (Vec3(0.70, 0.39, 0.03), Vec3(1.0, 0.83, 0.20), 0.45);
+        if p.2 < 0.25 || p.1 < 0.35 {
+            return yellow;
+        }
+        // Painted-on eyes, which go wide with a squeeze.
+        let (wide, tall) = (1.0 + 0.25 * self.held, 1.0 + 1.0 * self.held);
+        let spot = |x: f32, y: f32, w: f32, h: f32| {
+            let edge = (((p.0.abs() - x) / w).powi(2) + ((p.1 - y) / h).powi(2)).sqrt();
+            // Soft over about a hundredth, so the outline isn't jagged.
+            ((1.0 - edge) * w / 0.012 + 0.5).clamp(0.0, 1.0)
+        };
+        let y = 0.62 + 0.03 * self.held;
+        let white = spot(0.215, y, 0.078 * wide, 0.105 * tall);
+        let black = spot(0.21, y, 0.056 * wide, 0.08 * tall);
+        let glint = (p.0 - 0.21 * p.0.signum() + 0.014).hypot((p.1 - y - 0.025 * tall) / tall);
+        let glint = ((0.021 - glint) / 0.012 + 0.5).clamp(0.0, 1.0);
+        let mix = |a: Vec3, b: Vec3, t: f32| a + (b - a) * t;
+        let layer = |base: (Vec3, Vec3, f32), dark, lit, t| {
+            (
+                mix(base.0, dark, t),
+                mix(base.1, lit, t),
+                base.2 + (0.9 - base.2) * t,
+            )
+        };
+        let paper = (Vec3(0.66, 0.64, 0.62), Vec3(1.0, 1.0, 0.98));
+        let eye = layer(yellow, paper.0, paper.1, white);
+        let eye = layer(eye, Vec3(0.01, 0.01, 0.01), Vec3(0.07, 0.06, 0.06), black);
+        layer(eye, paper.0, paper.1, glint)
     }
 }
 
-fn parts(squeeze: f32) -> Vec<Part> {
-    let yellow = (Vec3(0.74, 0.36, 0.02), Vec3(1.0, 0.82, 0.12));
-    let orange = (Vec3(0.58, 0.14, 0.02), Vec3(1.0, 0.47, 0.08));
-    let mouth = (Vec3(0.40, 0.07, 0.03), Vec3(0.80, 0.24, 0.06));
-    let white = (Vec3(0.72, 0.72, 0.76), Vec3(1.0, 1.0, 1.0));
-    let black = (Vec3(0.02, 0.02, 0.02), Vec3(0.09, 0.08, 0.08));
-    let held = squeeze.clamp(0.0, 1.0);
-    // The beak opens and the eyes pop as it squeaks.
-    let (gape, pop, tall_pop) = (0.07 * held, 1.0 + 0.2 * held, 1.0 + 1.1 * held);
+struct Scene {
+    model: Model,
+    /// How much wider and taller squeezing makes the duck.
+    stretch: Vec3,
+    view: Vec3,
+    light: Vec3,
+}
 
-    let mut parts = vec![];
-    let mut add = |center: Vec3, radii: Vec3, (dark, lit): (Vec3, Vec3)| {
-        parts.push(Part {
-            center,
-            radii,
-            dark,
-            lit,
-        });
-    };
-    add(Vec3(0.0, -0.28, 0.0), Vec3(0.72, 0.5, 0.85), yellow);
-    add(Vec3(0.0, 0.42, 0.28), Vec3(0.48, 0.45, 0.45), yellow);
-    add(
-        Vec3(0.0, 0.36 + gape, 0.72),
-        Vec3(0.25, 0.075, 0.25),
-        orange,
-    );
-    add(Vec3(0.0, 0.27 - gape, 0.66), Vec3(0.19, 0.065, 0.2), mouth);
-    add(Vec3(0.0, 0.04, -0.68), Vec3(0.3, 0.24, 0.32), yellow);
-    add(Vec3(0.0, 0.17, -0.86), Vec3(0.17, 0.2, 0.18), yellow);
-    for side in [-1.0, 1.0] {
-        add(
-            Vec3(0.6 * side, -0.22, -0.06),
-            Vec3(0.16, 0.27, 0.48),
-            yellow,
-        );
-        add(
-            Vec3(0.2 * side, 0.57 + 0.1 * held, 0.63 + 0.03 * held),
-            Vec3(0.105 * pop, 0.125 * tall_pop, 0.07),
-            white,
-        );
-        add(
-            Vec3(0.19 * side, 0.565 + 0.1 * held, 0.68 + 0.04 * held),
-            Vec3(0.066 * pop, 0.085 * tall_pop, 0.045),
-            black,
-        );
-        add(
-            Vec3(0.19 * side - 0.025, 0.605 + 0.15 * held, 0.72 + 0.05 * held),
-            Vec3(0.024, 0.028, 0.02),
-            white,
-        );
+impl Scene {
+    /// To where a point would be on the duck before it was squashed.
+    fn relax(&self, p: Vec3) -> Vec3 {
+        let floor = Vec3(0.0, FLOOR, 0.0);
+        (p - floor).per(self.stretch) + floor
     }
 
-    let (wide, tall) = (1.0 + 0.24 * squeeze, 1.0 - 0.42 * squeeze);
-    for part in &mut parts {
-        let (c, r) = (part.center, part.radii);
-        part.center = Vec3(c.0 * wide, FLOOR + (c.1 - FLOOR) * tall, c.2 * wide);
-        part.radii = Vec3(r.0 * wide, r.1 * tall, r.2 * wide);
+    /// Colour seen along a ray, and how much of the pixel it covers.
+    fn look(&self, from: Vec3, pixel: f32) -> Option<(Vec3, f32)> {
+        let (start, direction) = (self.relax(from), (self.view * -1.0).per(self.stretch));
+        let speed = length(direction);
+        let (mut t, mut closest, mut closest_t) = (0.0, f32::MAX, 0.0);
+        for _ in 0..70 {
+            let distance = self.model.rough_distance(start + direction * t);
+            if distance < closest {
+                (closest, closest_t) = (distance, t);
+            }
+            if distance < 0.0015 {
+                closest = 0.0;
+                break;
+            }
+            // Bending the bill makes distances there slightly too long.
+            t += distance * 0.85 / speed;
+            if t > 4.6 {
+                break;
+            }
+        }
+        // A near miss covers part of the pixel, which gives smooth outlines.
+        let cover = 1.0 - closest / pixel;
+        (cover > 0.0).then(|| (self.shade(start + direction * closest_t), cover))
     }
-    parts
+
+    fn shade(&self, spot: Vec3) -> Vec3 {
+        let normal = self.model.normal(spot);
+        let (dark, lit, shiny) = self.model.paint(spot);
+        // Crevices get less light from the room.
+        let open =
+            |reach: f32| (self.model.distance(spot + normal * reach) / reach).clamp(0.0, 1.0);
+        let open = 0.4 + 0.6 * (open(0.06) * 0.4 + open(0.2) * 0.6);
+        // Shadows are softer the further away what casts them is.
+        let toward = self.light.per(self.stretch).normalized();
+        let (mut t, mut sun) = (0.04f32, 1.0f32);
+        for _ in 0..16 {
+            let distance = self.model.distance(spot + normal * 0.01 + toward * t);
+            sun = sun.min(0.5 + 5.0 * distance / t);
+            t += distance.clamp(0.03, 0.25);
+            if sun <= 0.0 || t > 1.6 {
+                break;
+            }
+        }
+        let sun = sun.clamp(0.0, 1.0);
+
+        let normal = normal.per(self.stretch).normalized();
+        let facing = normal.dot(self.view).clamp(0.0, 1.0);
+        // Soft vinyl lets light through, so it fades gently into the shadow side.
+        let wrap = ((normal.dot(self.light) + 0.45) / 1.45).clamp(0.0, 1.0);
+        let glow = wrap * (0.45 + 0.55 * sun);
+        let sky = 0.18 * (0.5 + 0.5 * normal.1);
+        let color = dark + (lit - dark) * (glow + sky).min(1.0);
+        let color = color * ((0.62 + 0.38 * open) * (0.8 + 0.2 * facing.sqrt()));
+        let gloss = normal.dot((self.light + self.view).normalized()).max(0.0);
+        let sheen = 0.16 * gloss.powi(9) + 0.5 * shiny * gloss.powi(70);
+        let rim = 0.12 * (1.0 - facing).powi(4) * open;
+        color + (Vec3(1.0, 0.99, 0.93) - color) * (sheen * (0.15 + 0.85 * sun) + rim)
+    }
 }
 
 /// Draws the duck on a transparent square. `light` points towards the light; `squeeze`
 /// squashes the duck, or stretches it below 0.
 pub fn render(size: usize, squeeze: f32, pose: Pose, light: Vec3) -> ColorImage {
-    let parts = parts(squeeze);
-    let view = pose.to_duck(Vec3(0.0, 0.0, 1.0));
-    let light = pose.to_duck(light.normalized());
-    let halfway = (light + view).normalized();
-    let mut pixels = Vec::with_capacity(size * size);
-    for row in 0..size {
-        for column in 0..size {
-            let across = |i: usize| ((i as f32 + 0.5) / size as f32 * 2.0 - 1.0) * EXTENT;
-            let from = pose.to_duck(Vec3(across(column), -across(row), 4.0));
-            let hits = parts
-                .iter()
-                .filter_map(|p| Some((p.hit(from, view * -1.0)?, p)));
-            let Some((distance, part)) = hits.min_by(|a, b| a.0.total_cmp(&b.0)) else {
-                pixels.push(Color32::TRANSPARENT);
-                continue;
-            };
-            let spot = from - view * distance;
-            let normal = (spot - part.center)
-                .per(part.radii)
-                .per(part.radii)
-                .normalized();
-            let facing = normal.dot(view).clamp(0.0, 1.0);
-
-            // Light bleeds a little way around the edge of soft rubber.
-            let mut lit = ((normal.dot(light) + 0.35) / 1.35).clamp(0.0, 1.0);
-            let start = spot + normal * 0.01;
-            let shaded = |p: &Part| p.hit(start, light).is_some_and(|t| t > 0.0);
-            let in_shadow = parts.iter().any(|p| !std::ptr::eq(p, part) && shaded(p));
-            if in_shadow {
-                lit *= 0.55;
-            }
-            let mut color = part.dark + (part.lit - part.dark) * lit;
-            color = color * (0.72 + 0.28 * facing.sqrt());
-            let gloss = normal.dot(halfway).max(0.0);
-            let shine = 0.55 * gloss.powi(60) + 0.16 * gloss.powi(10);
-            let shine = if in_shadow { shine * 0.2 } else { shine };
-            color = color + (Vec3(1.0, 1.0, 0.94) - color) * shine;
-
-            let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as u8;
-            pixels.push(Color32::from_rgb(
-                channel(color.0),
-                channel(color.1),
-                channel(color.2),
-            ));
+    let (wide, tall) = (1.0 + 0.24 * squeeze, 1.0 - 0.42 * squeeze);
+    let scene = Scene {
+        model: Model {
+            held: squeeze.clamp(0.0, 1.0),
+        },
+        stretch: Vec3(wide, tall, wide),
+        view: pose.to_duck(Vec3(0.0, 0.0, 1.0)),
+        light: pose.to_duck(light.normalized()),
+    };
+    let pixel = 2.0 * EXTENT / size as f32;
+    let across = |i: usize| (i as f32 + 0.5) * pixel - EXTENT;
+    let look = |row: usize, column: usize| {
+        let from = pose.to_duck(Vec3(across(column), -across(row), 3.0));
+        let Some((color, cover)) = scene.look(from, pixel) else {
+            return Color32::TRANSPARENT;
+        };
+        let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let [r, g, b] = [color.0, color.1, color.2].map(channel);
+        Color32::from_rgba_unmultiplied(r, g, b, channel(cover))
+    };
+    // Shared between processor cores, to keep turning and squeezing smooth.
+    let mut pixels = vec![Color32::TRANSPARENT; size * size];
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    std::thread::scope(|scope| {
+        let mut shares: Vec<Vec<_>> = (0..cores).map(|_| vec![]).collect();
+        for (row, line) in pixels.chunks_mut(size).enumerate() {
+            shares[row % cores].push((row, line));
         }
-    }
+        for share in shares {
+            scope.spawn(|| {
+                for (row, line) in share {
+                    for (column, pixel) in line.iter_mut().enumerate() {
+                        *pixel = look(row, column);
+                    }
+                }
+            });
+        }
+    });
     ColorImage::new([size, size], pixels)
 }
 
@@ -223,10 +342,14 @@ mod tests {
         let height = |shape: &[bool]| shape.chunks(64).filter(|r| r.contains(&true)).count();
         assert!(height(&shape(1.0, 0.0, 0.0)) < height(&duck) * 3 / 4);
 
-        // Turned to the right, the beak sticks out furthest at the height of the head.
+        // Turned to the right, the bill sticks out furthest, and the tail to the left.
         let right = shape(0.0, 1.57, 0.0);
-        let row = |y: usize| right[y * 64..(y + 1) * 64].iter().rposition(|p| *p);
-        assert!(row(24) > row(18), "{:?} {:?}", row(24), row(18));
+        let filled = |x: usize| (0..64).filter(|y| right[y * 64 + x]).sum::<usize>();
+        let count = |x: usize| (0..64).filter(|y| right[y * 64 + x]).count();
+        let height_at = |x: usize| filled(x) / count(x);
+        let columns: Vec<usize> = (0..64).filter(|x| count(*x) > 0).collect();
+        let (tail, bill) = (columns[0], columns[columns.len() - 1]);
+        assert!(height_at(bill) < height_at(tail), "the bill is higher up");
 
         // It fits in the picture whichever way it is held.
         for squeeze in [-0.4, 0.0, 1.0] {

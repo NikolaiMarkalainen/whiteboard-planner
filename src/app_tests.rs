@@ -359,7 +359,7 @@ fn duck_squashes_while_held_and_bounces_back() {
     // Its usual spot is outside this small window.
     h.app.view.pan.y += 200.0;
     let area = h.app.board.area;
-    let duck = surface::perch(area, pos2(100.0, 0.0));
+    let duck = surface::perch(area, pos2(100.0, area.min.y));
     assert!(duck.y < area.min.y);
     h.app.board.duck.as_mut().unwrap().pos = duck;
     h.frame(vec![]);
