@@ -1,0 +1,338 @@
+//! The look of the board: textures, light and shadow. Light comes from the top left.
+
+use std::collections::HashMap;
+
+use eframe::egui::{
+    self, Color32, ColorImage, Mesh, Painter, Pos2, Rect, Shape, Stroke, TextureHandle,
+    TextureOptions, Vec2, pos2, vec2,
+};
+
+use crate::board::Material;
+
+/// Texture size in pixels, and how much board it covers at 100% zoom.
+const SIDE: usize = 512;
+const TILE: f32 = 420.0;
+/// Width of the wooden frame in board units.
+pub const FRAME: f32 = 22.0;
+
+#[derive(Default)]
+pub struct Surface {
+    /// Brightness of each texture pixel, before the board colour is applied.
+    shades: HashMap<Material, Vec<f32>>,
+    board: Option<(Material, Color32, TextureHandle)>,
+    paper: Option<TextureHandle>,
+}
+
+impl Surface {
+    /// Draws the board surface. `area` is the whole board on screen and `view` the part of
+    /// the screen it may cover. `ripple` says how far the surface at a screen
+    /// position is currently shifted; pass `None` when it is at rest.
+    pub fn paint_board(
+        &mut self,
+        painter: &Painter,
+        (area, view): (Rect, Rect),
+        (pan, zoom): (Vec2, f32),
+        (color, material): (Color32, Material),
+        ripple: Option<&dyn Fn(Pos2) -> Vec2>,
+    ) {
+        if self.board.as_ref().is_none_or(|(m, c, _)| (*m, *c) != (material, color)) {
+            let shades = self.shades.entry(material).or_insert_with(|| shades(material));
+            let tint = |v: u8, shade: f32| (v as f32 * shade).clamp(0.0, 255.0) as u8;
+            let pixels = shades
+                .iter()
+                .map(|s| Color32::from_rgb(tint(color.r(), *s), tint(color.g(), *s), tint(color.b(), *s)))
+                .collect();
+            let image = ColorImage::new([SIDE, SIDE], pixels);
+            self.board = Some((material, color, load(painter.ctx(), "board", image)));
+        }
+        let Some((_, _, texture)) = &self.board else { return };
+        let rect = area.intersect(view);
+        if !rect.is_positive() {
+            return;
+        }
+
+        // Blend between texture sizes while zooming, so the grain always looks about
+        // the same size and never turns into an obvious repeating pattern.
+        let level = -zoom.log2();
+        for (level, alpha) in [(level.floor(), 1.0), (level.floor() + 1.0, level - level.floor())] {
+            if alpha <= 0.0 {
+                continue;
+            }
+            let tile = TILE * level.exp2() * zoom;
+            let origin = ((rect.min.to_vec2() - pan) / tile).floor();
+            let vertex = |p: Pos2| {
+                let shift = ripple.map_or(Vec2::ZERO, |f| f(p));
+                let uv = (p.to_vec2() - pan - shift) / tile - origin;
+                // Shade the slope of the wave that faces away from the light.
+                let shadow = ((shift.x + shift.y) * 0.02).clamp(0.0, 0.3);
+                let light = ((1.0 - shadow) * alpha * 255.0) as u8;
+                let tint = Color32::from_rgba_premultiplied(light, light, light, (alpha * 255.0) as u8);
+                egui::epaint::Vertex { pos: p, uv: uv.to_pos2(), color: tint }
+            };
+            let cells = match ripple {
+                Some(_) => (rect.size() / 16.0).ceil(),
+                None => Vec2::splat(1.0),
+            };
+            let (columns, rows) = (cells.x.max(1.0) as u32, cells.y.max(1.0) as u32);
+            let mut mesh = Mesh::with_texture(texture.id());
+            for y in 0..=rows {
+                for x in 0..=columns {
+                    let t = vec2(x as f32 / columns as f32, y as f32 / rows as f32);
+                    mesh.vertices.push(vertex(rect.min + t * rect.size()));
+                }
+            }
+            for y in 0..rows {
+                for x in 0..columns {
+                    let i = y * (columns + 1) + x;
+                    mesh.add_triangle(i, i + 1, i + columns + 1);
+                    mesh.add_triangle(i + 1, i + columns + 1, i + columns + 2);
+                }
+            }
+            painter.add(Shape::mesh(mesh));
+        }
+        // Lit from one corner.
+        let glow = Color32::from_white_alpha(18);
+        let dusk = Color32::from_black_alpha(60);
+        let between = Color32::from_black_alpha(12);
+        quad(painter, corners(area), [glow, between, dusk, between]);
+    }
+
+    /// Paper with a soft top-to-bottom shade, visible fibres and a lit upper edge.
+    pub fn paint_paper(&mut self, painter: &Painter, rect: Rect, color: Color32, zoom: f32) {
+        let top = color.lerp_to_gamma(Color32::WHITE, 0.18);
+        let bottom = color.lerp_to_gamma(Color32::BLACK, 0.09);
+        quad(painter, corners(rect), [top, top, bottom, bottom]);
+        let paper = self.paper.get_or_insert_with(|| {
+            let grain = shades(Material::Felt).into_iter().map(|shade| {
+                let depth = ((shade - 1.0).abs() * 110.0) as u8;
+                if shade > 1.0 { Color32::from_white_alpha(depth) } else { Color32::from_black_alpha(depth) }
+            });
+            load(painter.ctx(), "paper", ColorImage::new([SIDE, SIDE], grain.collect()))
+        });
+        let uv = Rect::from_min_size(Pos2::ZERO, rect.size() / (TILE * zoom));
+        painter.image(paper.id(), rect, uv, Color32::WHITE);
+        let edge = Stroke::new((1.2 * zoom).clamp(0.5, 2.0), Color32::from_white_alpha(110));
+        painter.line_segment([rect.left_top(), rect.right_top()], edge);
+        let edge = Stroke::new(edge.width, Color32::from_black_alpha(45));
+        painter.line_segment([rect.left_bottom(), rect.right_bottom()], edge);
+    }
+}
+
+fn load(ctx: &egui::Context, name: &str, image: ColorImage) -> TextureHandle {
+    let options = TextureOptions::LINEAR_REPEAT.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+    ctx.load_texture(name, image, options)
+}
+
+/// The wall behind the board, and the shadow the board casts on it.
+pub fn paint_wall(painter: &Painter, view: Rect, area: Rect, zoom: f32) {
+    let wall = |v| Color32::from_rgb(v, v, v + 3);
+    quad(painter, corners(view), [wall(74), wall(58), wall(38), wall(56)]);
+    paint_shadow(painter, area.expand(FRAME * zoom), zoom.max(0.4) * 1.6, true);
+}
+
+/// A wooden frame around the board, casting a shadow onto it.
+pub fn paint_frame(painter: &Painter, inner: Rect, zoom: f32) {
+    let frame = FRAME * zoom;
+    let rect = inner.expand(frame);
+    let wood = Color32::from_rgb(104, 66, 38);
+    let shade = |amount: f32| match amount > 0.0 {
+        true => wood.lerp_to_gamma(Color32::WHITE, amount),
+        false => wood.lerp_to_gamma(Color32::BLACK, -amount),
+    };
+    let ring = |outer: Rect, inner: Rect, sides: [[Color32; 2]; 4]| {
+        let (o, i) = (corners(outer), corners(inner));
+        for (side, [out, inn]) in sides.into_iter().enumerate() {
+            let next = (side + 1) % 4;
+            quad(painter, [o[side], o[next], i[next], i[side]], [out, out, inn, inn]);
+        }
+    };
+    let dark = |a| [Color32::from_black_alpha(a), Color32::TRANSPARENT];
+    // The top and left sides block the light, so their shadows are deeper.
+    ring(inner, inner.shrink(20.0 * zoom), [dark(120), dark(40), dark(40), dark(120)]);
+    let ridge = rect.shrink(frame * 0.45);
+    let up = |a: f32, b: f32| [shade(a), shade(b)];
+    ring(rect, ridge, [up(0.05, 0.26), up(-0.35, 0.0), up(-0.45, -0.05), up(0.0, 0.2)]);
+    ring(ridge, inner, [up(0.0, -0.45), up(0.2, 0.05), up(0.26, 0.08), up(-0.05, -0.4)]);
+}
+
+pub fn paint_shadow(painter: &Painter, rect: Rect, zoom: f32, lifted: bool) {
+    let (drop, blur, alpha) = if lifted { (13.0, 24.0, 95) } else { (4.0, 10.0, 120) };
+    let size = |v: f32| (v * zoom).clamp(1.0, 100.0);
+    let shadow = egui::Shadow {
+        offset: [size(drop * 0.7) as i8, size(drop) as i8],
+        blur: size(blur) as u8,
+        spread: 0,
+        color: Color32::from_black_alpha(alpha),
+    };
+    painter.add(shadow.as_shape(rect, 2.0 * zoom));
+}
+
+/// A round plastic pin head.
+pub fn paint_pin(painter: &Painter, center: Pos2, r: f32) {
+    for (size, alpha) in [(1.25, 35), (1.0, 60), (0.75, 60)] {
+        painter.circle_filled(center + vec2(0.45, 0.7) * r, r * size, Color32::from_black_alpha(alpha));
+    }
+    // Discs shrinking towards the light make it look like a ball.
+    let (dark, light) = (Color32::from_rgb(120, 10, 18), Color32::from_rgb(245, 72, 70));
+    for i in 0..8 {
+        let t = i as f32 / 7.0;
+        let offset = vec2(-0.32, -0.36) * r * t;
+        painter.circle_filled(center + offset, r * (1.0 - 0.8 * t), dark.lerp_to_gamma(light, t));
+    }
+    painter.circle_filled(center + vec2(-0.38, -0.42) * r, r * 0.17, Color32::from_white_alpha(220));
+}
+
+/// Twisted thread with a shadow under it.
+pub fn paint_thread(painter: &Painter, points: Vec<Pos2>, color: Color32, width: f32) {
+    let shifted = |by: Vec2| points.iter().map(|p| *p + by).collect::<Vec<_>>();
+    let shadow = vec2(1.4, 2.2) * width;
+    painter.line(shifted(shadow), Stroke::new(width * 1.8, Color32::from_black_alpha(30)));
+    painter.line(shifted(shadow), Stroke::new(width, Color32::from_black_alpha(65)));
+    painter.line(points.clone(), Stroke::new(width, color.lerp_to_gamma(Color32::BLACK, 0.3)));
+    let light = shifted(vec2(-0.12, -0.18) * width);
+    painter.line(light, Stroke::new(width * 0.55, color.lerp_to_gamma(Color32::WHITE, 0.12)));
+    if width < 2.0 {
+        return;
+    }
+    let twist = Stroke::new(width * 0.22, color.lerp_to_gamma(Color32::BLACK, 0.55));
+    let mut until_next = 0.0;
+    for w in points.windows(2) {
+        let (gap, length) = (w[1] - w[0], w[0].distance(w[1]));
+        if length <= f32::EPSILON {
+            continue;
+        }
+        let along = gap / length;
+        while until_next < length {
+            let p = w[0] + along * until_next;
+            let half = (along * 0.7 + along.rot90()) * width * 0.42;
+            painter.line_segment([p - half, p + half], twist);
+            until_next += width * 1.6;
+        }
+        until_next -= length;
+    }
+}
+
+fn corners(r: Rect) -> [Pos2; 4] {
+    [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()]
+}
+
+fn quad(painter: &Painter, points: [Pos2; 4], colors: [Color32; 4]) {
+    let mut mesh = Mesh::default();
+    for (p, c) in points.into_iter().zip(colors) {
+        mesh.colored_vertex(p, c);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(Shape::mesh(mesh));
+}
+
+/// Brightness of every texture pixel, around 1.0. The edges match up when tiled.
+fn shades(material: Material) -> Vec<f32> {
+    let each = |f: &dyn Fn(f32, f32) -> f32| -> Vec<f32> {
+        (0..SIDE * SIDE)
+            .map(|i| f((i % SIDE) as f32 / SIDE as f32, (i / SIDE) as f32 / SIDE as f32))
+            .collect()
+    };
+    match material {
+        Material::Cork => {
+            let height = each(&|x, y| {
+                let (edge, grain) = granule(x, y, 64);
+                let (small_edge, small) = granule(x, y, 150);
+                let fleck = if grain > 0.94 { -0.3 } else { 0.0 };
+                let body = (grain - 0.5) * 0.17 + (small - 0.5) * 0.12 + fleck;
+                body + edge.min(0.25) * 0.24 + small_edge.min(0.2) * 0.2
+                    + (noise(x, y, 5, 3) - 0.5) * 0.12
+            });
+            emboss(&height, 0.9, 0.9)
+        }
+        Material::Felt => {
+            let height = each(&|x, y| {
+                let fibres = noise(x, y, 160, 1) + noise(x + 0.3 * y.sin(), y, 90, 2);
+                fibres * 0.08 + (noise(x, y, 4, 2) - 0.5) * 0.06
+            });
+            emboss(&height, 0.92, 0.8)
+        }
+        Material::Chalkboard => each(&|x, y| {
+            let smudge = (noise(x, y, 3, 4) - 0.45).max(0.0) * 0.9;
+            1.0 + smudge + (noise(x, y, 200, 1) - 0.5) * 0.12
+        }),
+        Material::Smooth => each(&|x, y| 0.985 + (noise(x, y, 3, 2) - 0.5) * 0.03),
+    }
+}
+
+/// Lights a height map from the top left.
+fn emboss(height: &[f32], base: f32, strength: f32) -> Vec<f32> {
+    let at = |x: usize, y: usize| height[(y % SIDE) * SIDE + x % SIDE];
+    (0..SIDE * SIDE)
+        .map(|i| {
+            let (x, y) = (i % SIDE, i / SIDE);
+            let slope = at(x + 1, y + 1) - at(x + SIDE - 1, y + SIDE - 1);
+            base + at(x, y) + (slope * strength).clamp(-0.2, 0.2)
+        })
+        .collect()
+}
+
+fn hash(x: i32, y: i32, seed: i32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(0x9E37_79B1)
+        ^ (y as u32).wrapping_mul(0x85EB_CA77)
+        ^ (seed as u32).wrapping_mul(0xC2B2_AE3D);
+    h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D);
+    h = (h ^ (h >> 12)).wrapping_mul(0x297A_2D39);
+    (h ^ (h >> 15)) as f32 / u32::MAX as f32
+}
+
+/// Smooth noise from 0 to 1 with `cells` bumps across the texture.
+fn noise(x: f32, y: f32, cells: i32, octaves: i32) -> f32 {
+    let (mut sum, mut weight, mut total) = (0.0, 1.0, 0.0);
+    for octave in 0..octaves {
+        let n = cells << octave;
+        let (px, py) = (x * n as f32, y * n as f32);
+        let (ix, iy) = (px.floor(), py.floor());
+        let ease = |t: f32| t * t * (3.0 - 2.0 * t);
+        let (tx, ty) = (ease(px - ix), ease(py - iy));
+        let corner =
+            |dx: i32, dy: i32| hash((ix as i32 + dx).rem_euclid(n), (iy as i32 + dy).rem_euclid(n), octave + n);
+        let top = corner(0, 0) + (corner(1, 0) - corner(0, 0)) * tx;
+        let bottom = corner(0, 1) + (corner(1, 1) - corner(0, 1)) * tx;
+        sum += (top + (bottom - top) * ty) * weight;
+        total += weight;
+        weight *= 0.5;
+    }
+    sum / total
+}
+
+/// Irregular granules: distance from the nearest border, and a random value per granule.
+fn granule(x: f32, y: f32, cells: i32) -> (f32, f32) {
+    let (px, py) = (x * cells as f32, y * cells as f32);
+    let (ix, iy) = (px.floor() as i32, py.floor() as i32);
+    let (mut nearest, mut second, mut value) = (f32::MAX, f32::MAX, 0.0);
+    for cy in iy - 1..=iy + 1 {
+        for cx in ix - 1..=ix + 1 {
+            let (wx, wy) = (cx.rem_euclid(cells), cy.rem_euclid(cells));
+            let point = pos2(cx as f32 + hash(wx, wy, 1), cy as f32 + hash(wx, wy, 2));
+            let distance = point.distance(pos2(px, py));
+            if distance < nearest {
+                second = nearest;
+                nearest = distance;
+                value = hash(wx, wy, 3);
+            } else {
+                second = second.min(distance);
+            }
+        }
+    }
+    (second - nearest, value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn textures_keep_the_board_close_to_its_colour() {
+        for material in Material::ALL {
+            let shades = shades(material);
+            let mean = shades.iter().sum::<f32>() / shades.len() as f32;
+            assert!((mean - 1.0).abs() < 0.12, "{material:?} averages {mean}");
+        }
+    }
+}

@@ -161,6 +161,10 @@ impl Physics {
         self.ripples.push(Ripple { center, scale, age: 0.0 });
     }
 
+    pub fn rippling(&self) -> bool {
+        !self.ripples.is_empty()
+    }
+
     /// How far the ripples shift something drawn on the board at `p`.
     pub fn ripple_offset(&self, p: Pos2) -> Vec2 {
         let mut offset = Vec2::ZERO;

@@ -5,6 +5,8 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use eframe::egui::{Color32, ColorImage, Pos2, Rect};
+
 use crate::board::{Board, Card, CardId, Content, Error};
 use crate::photo;
 
@@ -23,9 +25,67 @@ pub fn export(board: &Board, name: &str, dir: &Path) -> Result<PathBuf, Error> {
             images.push((card.id, file));
         }
     }
+    let mut text = markdown(board, name, &images);
+    if let Some((image, area, scale)) = picture(board) {
+        std::fs::write(dir.join("drawing.png"), photo::encode_png(&image)?)?;
+        let _ = write!(
+            text,
+            "\n## Drawing\n\n{} pen strokes were drawn on the board. The picture shows them with \
+             every card as a grey box in its real place (use the positions above to tell which \
+             is which). Its top-left corner is at {:.0}, {:.0} and one pixel is {scale:.2} units.\n\n\
+             ![Drawing](drawing.png)\n",
+            board.ink.len(), area.min.x, area.min.y,
+        );
+    }
     let path = dir.join("board.md");
-    std::fs::write(&path, markdown(board, name, &images))?;
+    std::fs::write(&path, text)?;
     Ok(path)
+}
+
+/// The pen strokes, with cards as boxes for context: the image, the board area it
+/// covers, and the board units per pixel. `None` if nothing was drawn.
+fn picture(board: &Board) -> Option<(ColorImage, Rect, f32)> {
+    if board.ink.is_empty() {
+        return None;
+    }
+    let boxes = board.cards.iter().map(Card::rect);
+    let area = boxes.chain(board.ink.iter().map(|i| i.bounds)).reduce(|a, b| a.union(b))?.expand(20.0);
+    let scale = (area.size().max_elem() / 1600.0).max(0.5);
+    let size = (area.size() / scale).ceil();
+    let (width, height) = (size.x as usize, size.y as usize);
+    let mut pixels = vec![board.color; width * height];
+    let mut fill = |min: Pos2, max: Pos2, color: Color32, inside: &dyn Fn(Pos2) -> bool| {
+        let (min, max) = ((min - area.min) / scale, (max - area.min) / scale);
+        for y in min.y.max(0.0) as usize..(max.y.ceil().max(0.0) as usize).min(height) {
+            for x in min.x.max(0.0) as usize..(max.x.ceil().max(0.0) as usize).min(width) {
+                let p = area.min + eframe::egui::vec2(x as f32 + 0.5, y as f32 + 0.5) * scale;
+                if inside(p) {
+                    pixels[y * width + x] = color;
+                }
+            }
+        }
+    };
+    for card in &board.cards {
+        let rect = card.rect();
+        fill(rect.min, rect.max, Color32::from_gray(205), &|_| true);
+        let inner = rect.shrink(2.0 * scale);
+        fill(rect.min, rect.max, Color32::from_gray(90), &|p| !inner.contains(p));
+    }
+    for ink in &board.ink {
+        let radius = (ink.width / 2.0).max(scale);
+        let mut dab = |c: Pos2| {
+            let reach = eframe::egui::Vec2::splat(radius);
+            fill(c - reach, c + reach, ink.color, &|p| p.distance(c) <= radius);
+        };
+        dab(ink.points[0]);
+        for w in ink.points.windows(2) {
+            let steps = (w[0].distance(w[1]) / (radius * 0.5)).ceil().max(1.0) as usize;
+            for step in 1..=steps {
+                dab(w[0].lerp(w[1], step as f32 / steps as f32));
+            }
+        }
+    }
+    Some((ColorImage::new([width, height], pixels), area, scale))
 }
 
 fn markdown(board: &Board, name: &str, images: &[(CardId, String)]) -> String {
@@ -65,6 +125,7 @@ fn markdown(board: &Board, name: &str, images: &[(CardId, String)]) -> String {
                 format!("{} note", COLOR_NAMES[*color as usize % COLOR_NAMES.len()])
             }
             Content::Image(_) => "image".into(),
+            Content::Text { .. } => "plain text".into(),
         };
         let _ = write!(
             out,
@@ -115,7 +176,7 @@ fn title(card: &Card) -> String {
         title.push_str("...");
     }
     match card.content {
-        Content::Note { .. } => title,
+        Content::Note { .. } | Content::Text { .. } => title,
         Content::Image(_) => format!("[image] {title}"),
     }
 }
@@ -168,6 +229,22 @@ mod tests {
         assert!(text.contains("- Parents: #2, #1\n") && text.contains("- Type: blue note"));
         assert!(text.contains("![Card #3](images/card-3.png)"));
         assert_eq!(std::fs::read(dir.path().join("out/images/card-3.png")).unwrap(), png);
+    }
+
+    #[test]
+    fn drawings_become_a_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut board = Board::default();
+        assert!(picture(&board).is_none());
+        let line = vec![pos2(0.0, 0.0), pos2(100.0, 0.0)];
+        board.ink.push(crate::board::Ink::new(line, Color32::BLUE, 6.0));
+        let path = export(&board, "Ink", dir.path()).unwrap();
+        assert!(std::fs::read_to_string(path).unwrap().contains("(drawing.png)"));
+        let png = std::fs::read(dir.path().join("drawing.png")).unwrap();
+        let image = photo::decode(&png).unwrap();
+        let [w, h] = image.resolution();
+        assert_eq!(image.pixels()[h / 2 * w + w / 2], Color32::BLUE);
+        assert_eq!(image.pixels()[0], board.color);
     }
 
     #[test]

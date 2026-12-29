@@ -11,20 +11,23 @@ use eframe::egui::{
     ViewportCommand, pos2, vec2,
 };
 
-use crate::board::{Board, Card, CardId, Content, Error, Link, PHOTO_BORDER, PHOTO_CAPTION};
+use crate::board::{
+    Board, Card, CardId, Content, Error, Ink, Link, Material, PHOTO_BORDER, PHOTO_CAPTION,
+};
 use crate::export;
 use crate::photo;
 use crate::physics::{Key as RopeKey, Physics};
+use crate::surface::{self, Surface};
 
 const NOTE_SIZE: Vec2 = vec2(200.0, 130.0);
 const PHOTO_WIDTH: f32 = 260.0;
 const NOTE_PADDING: Vec2 = vec2(12.0, 18.0);
+const TEXT_PADDING: Vec2 = vec2(6.0, 12.0);
+const TEXT_WIDTH: f32 = 280.0;
 const FONT_SIZE: f32 = 16.0;
 const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.05..=5.0;
 const UNDO_LIMIT: usize = 200;
 
-const CORK: Color32 = Color32::from_rgb(176, 132, 88);
-const CORK_DOT: Color32 = Color32::from_rgb(156, 113, 72);
 const STRING: Color32 = Color32::from_rgb(190, 24, 32);
 const SELECTED: Color32 = Color32::from_rgb(40, 120, 240);
 const INK: Color32 = Color32::from_rgb(35, 32, 28);
@@ -36,6 +39,34 @@ const NOTE_COLORS: [Color32; 5] = [
     Color32::from_rgb(248, 244, 234),
 ];
 
+const PEN_COLORS: [Color32; 8] = [
+    INK,
+    Color32::from_rgb(245, 243, 236),
+    Color32::from_rgb(200, 30, 36),
+    Color32::from_rgb(235, 130, 30),
+    Color32::from_rgb(245, 210, 60),
+    Color32::from_rgb(40, 140, 70),
+    Color32::from_rgb(40, 100, 210),
+    Color32::from_rgb(130, 60, 170),
+];
+const BOARDS: [(&str, Color32, Material); 6] = [
+    ("Cork", Color32::from_rgb(186, 140, 94), Material::Cork),
+    ("Dark cork", Color32::from_rgb(112, 76, 48), Material::Cork),
+    ("Whiteboard", Color32::from_rgb(244, 245, 246), Material::Smooth),
+    ("Chalkboard", Color32::from_rgb(44, 74, 60), Material::Chalkboard),
+    ("Blue felt", Color32::from_rgb(52, 78, 120), Material::Felt),
+    ("Red felt", Color32::from_rgb(128, 40, 46), Material::Felt),
+];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tool {
+    Select,
+    Pen,
+    Text,
+    Eraser,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 struct View {
     pan: Vec2,
     zoom: f32,
@@ -67,6 +98,10 @@ enum Drag {
     Resize { id: CardId, start: Pos2, size: Vec2 },
     String { from: CardId },
     Select { start: Pos2 },
+    Draw { points: Vec<Pos2> },
+    Erase { last: Pos2 },
+    /// Moving sides of the frame. `sides` is -1, 0 or 1 for left/right and top/bottom.
+    Frame { sides: Vec2, start: Pos2, area: Rect },
 }
 
 /// Things that would lose unsaved work.
@@ -98,12 +133,23 @@ pub struct App {
     view: View,
     canvas: Rect,
     fit_requested: bool,
+    /// The view as last fitted. While it stays untouched, resizing the window refits it.
+    fitted: Option<View>,
     selection: HashSet<CardId>,
     selected_link: Option<Link>,
     /// The card being typed in, and whether it still needs keyboard focus.
     editing: Option<(CardId, bool)>,
     drag: Drag,
     physics: Physics,
+    surface: Surface,
+
+    tool: Tool,
+    /// `None` picks dark or light to suit the board.
+    pen_color: Option<Color32>,
+    /// Pen and eraser sizes are in screen points, so zoom in for finer work.
+    pen_width: f32,
+    eraser_width: f32,
+    text_size: f32,
 
     textures: HashMap<CardId, Option<TextureHandle>>,
     /// An open file dialog, running off the UI thread.
@@ -128,11 +174,18 @@ impl Default for App {
             view: View { pan: Vec2::ZERO, zoom: 1.0 },
             canvas: Rect::ZERO,
             fit_requested: true,
+            fitted: None,
             selection: HashSet::new(),
             selected_link: None,
             editing: None,
             drag: Drag::None,
             physics: Physics::default(),
+            surface: Surface::default(),
+            tool: Tool::Select,
+            pen_color: None,
+            pen_width: 4.0,
+            eraser_width: 30.0,
+            text_size: 26.0,
             textures: HashMap::new(),
             dialog: None,
             confirm: None,
@@ -164,6 +217,11 @@ impl App {
             board,
             path,
             canvas: self.canvas,
+            surface: std::mem::take(&mut self.surface),
+            pen_color: self.pen_color,
+            pen_width: self.pen_width,
+            eraser_width: self.eraser_width,
+            text_size: self.text_size,
             title: std::mem::take(&mut self.title),
             ..Self::default()
         };
@@ -353,6 +411,32 @@ impl App {
         id
     }
 
+    fn pen_color(&self) -> Color32 {
+        self.pen_color.unwrap_or(readable_on(self.board.color))
+    }
+
+    fn add_text(&mut self, at: Pos2) {
+        let size = vec2(TEXT_WIDTH, self.text_size * 1.3 + 2.0 * TEXT_PADDING.y);
+        let center = at + vec2(size.x / 2.0 - TEXT_PADDING.x, 0.0);
+        let content = Content::Text { color: self.pen_color(), size: self.text_size };
+        let id = self.add_card(center, size, String::new(), content);
+        self.editing = Some((id, true));
+        self.tool = Tool::Select;
+    }
+
+    /// Text boxes that were left empty would be invisible, so they are removed.
+    fn drop_empty_text(&mut self) {
+        let editing = self.editing.map(|(id, _)| id);
+        let empty = |c: &&Card| {
+            matches!(c.content, Content::Text { .. }) && c.text.trim().is_empty() && editing != Some(c.id)
+        };
+        let ids: HashSet<CardId> = self.board.cards.iter().filter(empty).map(|c| c.id).collect();
+        if !ids.is_empty() {
+            self.board.remove_cards(&ids);
+            self.selection.retain(|id| !ids.contains(id));
+        }
+    }
+
     /// Adds a note tied to `parent`, below it and beside any existing children.
     fn add_branch(&mut self, parent: CardId) {
         let children: Vec<CardId> =
@@ -420,13 +504,8 @@ impl App {
     }
 
     fn fit(&mut self) {
-        let hidden = self.board.hidden();
-        let visible = self.board.cards.iter().filter(|c| !hidden.contains(&c.id));
-        let Some(bounds) = visible.map(Card::rect).reduce(|a, b| a.union(b)) else {
-            self.view = View { pan: self.canvas.center().to_vec2(), zoom: 1.0 };
-            return;
-        };
-        let scale = self.canvas.shrink(40.0).size() / bounds.size();
+        let bounds = self.board.area.expand(surface::FRAME);
+        let scale = self.canvas.shrink(14.0).size() / bounds.size();
         self.view.zoom = scale.min_elem().clamp(*ZOOM_RANGE.start(), 1.5);
         self.view.pan = self.canvas.center().to_vec2() - bounds.center().to_vec2() * self.view.zoom;
     }
@@ -455,7 +534,12 @@ impl App {
                 ui.label(format!("{:.0}%", self.view.zoom * 100.0));
                 ui.separator();
                 ui.label(match self.status.as_str() {
-                    "" => "Scroll to move, Ctrl+scroll to zoom. Drag from a pin to tie a string.",
+                    "" => match self.tool {
+                        Tool::Select => "Scroll to move, Ctrl+scroll to zoom. Drag from a pin to tie a string, or drag the frame to resize the board.",
+                        Tool::Pen => "Drag to draw. Middle-drag or scroll to move. Esc when done.",
+                        Tool::Text => "Click where the text should go.",
+                        Tool::Eraser => "Drag over drawings to rub them out. Cards and strings are safe. Esc when done.",
+                    },
                     status => status,
                 });
             });
@@ -465,7 +549,9 @@ impl App {
             .show(ui, |ui| self.canvas(ui));
         self.confirm_dialog(&ctx);
 
+        self.drop_empty_text();
         if self.editing.is_none() && !ctx.input(|i| i.pointer.any_down()) {
+            self.board.grow();
             self.commit();
         }
         let name = self.name();
@@ -492,7 +578,7 @@ impl App {
         } else if pressed(CTRL, Key::N) {
             self.try_leave(ctx, Leave::New);
         }
-        if self.editing.is_some() {
+        if self.editing.is_some() || ctx.text_edit_focused() {
             return; // Everything below belongs to the text editor while typing.
         }
         if pressed(CTRL_SHIFT, Key::Z) || pressed(CTRL, Key::Y) {
@@ -510,6 +596,15 @@ impl App {
             self.selection.clear();
             self.selected_link = None;
             self.drag = Drag::None;
+            self.tool = Tool::Select;
+        } else if pressed(Modifiers::NONE, Key::V) {
+            self.tool = Tool::Select;
+        } else if pressed(Modifiers::NONE, Key::P) {
+            self.tool = Tool::Pen;
+        } else if pressed(Modifiers::NONE, Key::T) {
+            self.tool = Tool::Text;
+        } else if pressed(Modifiers::NONE, Key::E) {
+            self.tool = Tool::Eraser;
         } else if pressed(Modifiers::NONE, Key::F) {
             self.fit_requested = true;
         } else if pressed(Modifiers::NONE, Key::N) {
@@ -537,7 +632,7 @@ impl App {
                     None => {
                         let content = Content::Note { color: 0 };
                         let id = self.add_card(at, NOTE_SIZE, text.trim().into(), content);
-                        self.grow_note(ctx, id);
+                        self.fit_text(ctx, id);
                     }
                 },
                 _ => {}
@@ -582,6 +677,17 @@ impl App {
         if ui.button("Add images").on_hover_text("Or drop files, or paste with Ctrl+V").clicked() {
             self.pick_images(&ctx);
         }
+        self.board_menu(ui);
+        ui.separator();
+        for (tool, name, hint) in [
+            (Tool::Select, "Select", "Move and connect cards (V)"),
+            (Tool::Pen, "Pen", "Draw on the board (P)"),
+            (Tool::Text, "Text", "Write straight on the board (T)"),
+            (Tool::Eraser, "Eraser", "Rub out drawings (E)"),
+        ] {
+            ui.selectable_value(&mut self.tool, tool, name).on_hover_text(hint);
+        }
+        self.tool_options(ui);
         ui.separator();
         let can_undo = !self.undo.is_empty() || self.board != self.committed;
         if ui.add_enabled(can_undo, Button::new("Undo")).on_hover_text("Ctrl+Z").clicked() {
@@ -616,7 +722,7 @@ impl App {
             self.board.cards.iter_mut().filter(|c| selection.contains(&c.id)).filter(is_note).collect();
         if !notes.is_empty() {
             for (i, fill) in NOTE_COLORS.into_iter().enumerate() {
-                if ui.add(Button::new("").fill(fill).min_size(Vec2::splat(20.0))).clicked() {
+                if ui.add(swatch(fill)).clicked() {
                     for note in &mut notes {
                         note.content = Content::Note { color: i as u8 };
                     }
@@ -627,6 +733,101 @@ impl App {
             && ui.button("Delete").on_hover_text("Del").clicked()
         {
             self.delete_selected();
+        }
+    }
+
+    fn board_menu(&mut self, ui: &mut Ui) {
+        let mut show_all = false;
+        menu(ui, Button::new("Board"), |ui| {
+            for (name, color, material) in BOARDS {
+                let current = (self.board.color, self.board.material) == (color, material);
+                if ui.selectable_label(current, name).clicked() {
+                    (self.board.color, self.board.material) = (color, material);
+                }
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                for material in Material::ALL {
+                    ui.selectable_value(&mut self.board.material, material, format!("{material:?}"));
+                }
+            });
+            color_picker(ui, &mut self.board.color);
+            ui.separator();
+            if ui.button("Add space on all sides").clicked() {
+                self.board.area = self.board.area.expand2(vec2(400.0, 250.0));
+                show_all = true;
+            }
+        });
+        self.fit_requested |= show_all;
+    }
+
+    /// Colour and size of the current tool, or of the selected text boxes.
+    fn tool_options(&mut self, ui: &mut Ui) {
+        let mut color = self.pen_color();
+        let mut size = self.text_size;
+        let selected = |c: &&Card| self.selection.contains(&c.id);
+        let text = self.board.cards.iter().filter(selected).find_map(|c| match c.content {
+            Content::Text { color, size } => Some((color, size)),
+            _ => None,
+        });
+        let restyle = self.tool == Tool::Select && text.is_some();
+        if let Some(style) = text.filter(|_| restyle) {
+            (color, size) = style;
+        }
+        let before = (color, size);
+
+        if restyle || matches!(self.tool, Tool::Pen | Tool::Text) {
+            let label = egui::RichText::new("Colour").color(readable_on(color));
+            menu(ui, Button::new(label).fill(color), |ui| {
+                ui.horizontal(|ui| {
+                    for preset in PEN_COLORS {
+                        if ui.add(swatch(preset)).clicked() {
+                            color = preset;
+                        }
+                    }
+                });
+                color_picker(ui, &mut color);
+            });
+        }
+        match self.tool {
+            Tool::Pen => {
+                ui.add(egui::Slider::new(&mut self.pen_width, 1.0..=40.0).text("Width"));
+            }
+            Tool::Eraser => {
+                ui.add(egui::Slider::new(&mut self.eraser_width, 6.0..=150.0).text("Size"));
+            }
+            Tool::Text => {
+                ui.add(egui::Slider::new(&mut size, 10.0..=120.0).text("Size"));
+            }
+            Tool::Select if restyle => {
+                ui.add(egui::Slider::new(&mut size, 10.0..=120.0).text("Size"));
+            }
+            Tool::Select => {}
+        }
+
+        if (color, size) == before {
+            return;
+        }
+        if color != before.0 {
+            self.pen_color = Some(color);
+        }
+        self.text_size = size;
+        if restyle {
+            let mut changed = vec![];
+            for card in self.board.cards.iter_mut().filter(|c| self.selection.contains(&c.id)) {
+                if let Content::Text { color: c, size: s } = &mut card.content {
+                    if color != before.0 {
+                        *c = color;
+                    }
+                    if size != before.1 {
+                        *s = size;
+                    }
+                    changed.push(card.id);
+                }
+            }
+            for id in changed {
+                self.fit_text(ui.ctx(), id);
+            }
         }
     }
 
@@ -662,9 +863,12 @@ impl App {
     fn canvas(&mut self, ui: &mut Ui) {
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let resized = self.canvas != rect;
         self.canvas = rect;
-        if std::mem::take(&mut self.fit_requested) {
+        let untouched = self.fitted == Some(self.view);
+        if std::mem::take(&mut self.fit_requested) || (resized && untouched) {
             self.fit();
+            self.fitted = Some(self.view);
         }
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
 
@@ -697,8 +901,80 @@ impl App {
         let reach = self.pin_radius() + 4.0;
         let mut cards = self.board.cards.iter().rev();
         cards
-            .find(|c| !hidden.contains(&c.id) && self.view.to_screen(c.pin()).distance(p) <= reach)
+            .find(|c| !hidden.contains(&c.id) && self.shows_pin(c) && self.view.to_screen(c.pin()).distance(p) <= reach)
             .map(|c| c.id)
+    }
+
+    /// Plain text looks plain until it is selected or tied to something.
+    fn shows_pin(&self, card: &Card) -> bool {
+        !matches!(card.content, Content::Text { .. })
+            || self.selection.contains(&card.id)
+            || self.board.links.iter().any(|l| l.from == card.id || l.to == card.id)
+    }
+
+    /// Which sides of the frame are under the pointer, if any.
+    fn frame_at(&self, p: Pos2) -> Option<Vec2> {
+        let inner = self.view.rect(self.board.area);
+        let width = (surface::FRAME * self.view.zoom).max(8.0);
+        if !inner.expand(width).contains(p) || inner.contains(p) {
+            return None;
+        }
+        let side = |v: f32, min: f32, max: f32| {
+            if v < min { -1.0 } else if v > max { 1.0 } else { 0.0 }
+        };
+        Some(vec2(side(p.x, inner.min.x, inner.max.x), side(p.y, inner.min.y, inner.max.y)))
+    }
+
+    /// Pen and eraser. These follow every mouse event rather than one position per
+    /// frame, so fast strokes stay smooth.
+    fn draw(&mut self, ui: &Ui, response: &egui::Response) {
+        let radius = self.eraser_width / 2.0 / self.view.zoom;
+        for event in ui.input(|i| i.events.clone()) {
+            match event {
+                egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, .. } => {
+                    let at = self.view.to_world(pos);
+                    if !pressed {
+                        self.finish_drawing();
+                    } else if response.contains_pointer() && self.canvas.contains(pos) {
+                        self.drag = match self.tool {
+                            Tool::Eraser => {
+                                self.board.erase(at, at, radius);
+                                Drag::Erase { last: at }
+                            }
+                            _ => Drag::Draw { points: vec![at] },
+                        };
+                    }
+                }
+                egui::Event::PointerMoved(pos) => {
+                    let at = self.view.to_world(pos);
+                    match &mut self.drag {
+                        Drag::Draw { points } => {
+                            if points.last().is_none_or(|p| p.distance(at) * self.view.zoom > 1.0) {
+                                points.push(at);
+                            }
+                        }
+                        Drag::Erase { last } => {
+                            let from = std::mem::replace(last, at);
+                            self.board.erase(from, at, radius);
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !ui.input(|i| i.pointer.primary_down()) {
+            self.finish_drawing();
+        }
+    }
+
+    fn finish_drawing(&mut self) {
+        if matches!(self.drag, Drag::Draw { .. } | Drag::Erase { .. })
+            && let Drag::Draw { points } = std::mem::replace(&mut self.drag, Drag::None)
+        {
+            let width = self.pen_width / self.view.zoom;
+            self.board.ink.push(Ink::new(points, self.pen_color(), width));
+        }
     }
 
     fn string_at(&self, p: Pos2, hidden: &HashSet<CardId>) -> Option<Link> {
@@ -746,8 +1022,13 @@ impl App {
     fn pointer(&mut self, ui: &Ui, response: &egui::Response, hidden: &HashSet<CardId>) {
         let modifiers = ui.input(|i| i.modifiers);
         let pointer = response.interact_pointer_pos();
+        let drawing = matches!(self.tool, Tool::Pen | Tool::Eraser);
+        if drawing || matches!(self.drag, Drag::Draw { .. } | Drag::Erase { .. }) {
+            self.draw(ui, response);
+        }
 
         if response.drag_started()
+            && !(drawing && response.drag_started_by(PointerButton::Primary))
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             let primary = response.drag_started_by(PointerButton::Primary);
@@ -771,7 +1052,29 @@ impl App {
                         card.size = resized(&card.content, *size, world - *start);
                     }
                 }
-                Drag::None | Drag::String { .. } | Drag::Select { .. } => {}
+                Drag::Frame { sides, start, area } => {
+                    // The frame can't be pushed past what is on the board.
+                    let keep = self.board.bounds().map(|b| b.expand(30.0));
+                    let keep = keep.unwrap_or(Rect::from_center_size(area.center(), vec2(300.0, 200.0)));
+                    let moved = world - *start;
+                    let mut new = *area;
+                    if sides.x < 0.0 {
+                        new.min.x = (area.min.x + moved.x).min(keep.min.x);
+                    } else if sides.x > 0.0 {
+                        new.max.x = (area.max.x + moved.x).max(keep.max.x);
+                    }
+                    if sides.y < 0.0 {
+                        new.min.y = (area.min.y + moved.y).min(keep.min.y);
+                    } else if sides.y > 0.0 {
+                        new.max.y = (area.max.y + moved.y).max(keep.max.y);
+                    }
+                    self.board.area = new;
+                }
+                Drag::None
+                | Drag::String { .. }
+                | Drag::Select { .. }
+                | Drag::Draw { .. }
+                | Drag::Erase { .. } => {}
             }
         }
         if response.drag_stopped() {
@@ -781,7 +1084,15 @@ impl App {
             }
         }
 
-        if response.double_clicked()
+        if drawing {
+            // Clicks were handled by the pen or eraser.
+        } else if self.tool == Tool::Text {
+            if response.clicked()
+                && let Some(p) = pointer
+            {
+                self.add_text(self.view.to_world(p));
+            }
+        } else if response.double_clicked()
             && let Some(p) = pointer
         {
             match self.card_at(p, hidden).map(|c| c.id) {
@@ -816,13 +1127,18 @@ impl App {
                 .single_selection()
                 .and_then(|id| self.board.card(id))
                 .is_some_and(|c| self.resize_handle(c).contains(p));
-            let icon = match self.drag {
+            let icon = match &self.drag {
                 Drag::Pan | Drag::Move { .. } => CursorIcon::Grabbing,
                 Drag::Resize { .. } => CursorIcon::ResizeNwSe,
                 Drag::String { .. } | Drag::Select { .. } => CursorIcon::Crosshair,
+                Drag::Frame { sides, .. } => resize_cursor(*sides),
+                Drag::Draw { .. } | Drag::Erase { .. } => CursorIcon::None,
+                Drag::None if drawing => CursorIcon::None,
+                Drag::None if self.tool == Tool::Text => CursorIcon::Text,
                 Drag::None if self.pin_at(p, hidden).is_some() => CursorIcon::Crosshair,
                 Drag::None if on_handle => CursorIcon::ResizeNwSe,
-                Drag::None => CursorIcon::Default,
+                Drag::None if self.card_at(p, hidden).is_some() => CursorIcon::Default,
+                Drag::None => self.frame_at(p).map_or(CursorIcon::Default, resize_cursor),
             };
             ui.ctx().set_cursor_icon(icon);
         }
@@ -848,7 +1164,11 @@ impl App {
             return Drag::Resize { id: card.id, start, size: card.size };
         }
         let Some(id) = self.card_at(origin, hidden).map(|c| c.id) else {
-            return if modifiers.shift { Drag::Select { start } } else { Drag::Pan };
+            return match self.frame_at(origin) {
+                Some(sides) => Drag::Frame { sides, start, area: self.board.area },
+                None if modifiers.shift => Drag::Select { start },
+                None => Drag::Pan,
+            };
         };
         if !self.selection.contains(&id) {
             self.selection = HashSet::from([id]);
@@ -898,30 +1218,48 @@ impl App {
                     .map(|c| c.id)
                     .collect();
             }
-            Drag::Resize { id, .. } => self.grow_note(ctx, id),
+            Drag::Resize { id, .. } => self.fit_text(ctx, id),
             _ => {}
         }
     }
 
-    /// Makes a note tall enough for its text.
-    fn grow_note(&mut self, ctx: &egui::Context, id: CardId) {
-        if let Some(card) = self.board.card_mut(id)
-            && matches!(card.content, Content::Note { .. })
-        {
-            let width = card.size.x - 2.0 * NOTE_PADDING.x;
-            let font = FontId::proportional(FONT_SIZE);
-            let text = card.text.clone();
-            let height = ctx.fonts_mut(|f| f.layout(text, font, INK, width).size().y);
-            // A little spare room, since wrapping can differ slightly between zoom levels.
-            card.size.y = card.size.y.max(height + 2.0 * NOTE_PADDING.y + 4.0);
+    /// Makes a note tall enough for its text, and a text box exactly as tall as its text.
+    fn fit_text(&mut self, ctx: &egui::Context, id: CardId) {
+        let Some(card) = self.board.card_mut(id) else { return };
+        let padding = padding(card);
+        let width = card.size.x - 2.0 * padding.x;
+        let font = FontId::proportional(font_size(card));
+        let text = card.text.clone();
+        let height = ctx.fonts_mut(|f| f.layout(text, font, INK, width).size().y);
+        // A little spare room, since wrapping can differ slightly between zoom levels.
+        let height = height + 2.0 * padding.y + 4.0;
+        match card.content {
+            Content::Note { .. } => card.size.y = card.size.y.max(height),
+            Content::Text { .. } => card.size.y = height,
+            Content::Image(_) => {}
         }
     }
 
     fn paint(&mut self, ui: &Ui, hidden: &HashSet<CardId>) {
         let painter = ui.painter();
         let zoom = self.view.zoom;
-        painter.rect_filled(self.canvas, 0.0, CORK);
-        self.paint_dots(painter);
+        let area = self.view.rect(self.board.area);
+        surface::paint_wall(painter, self.canvas, area, zoom);
+        let ripple = |p: Pos2| self.physics.ripple_offset(self.view.to_world(p)) * zoom;
+        let ripple: Option<&dyn Fn(Pos2) -> Vec2> =
+            if self.physics.rippling() { Some(&ripple) } else { None };
+        self.surface.paint_board(
+            painter,
+            (area, self.canvas),
+            (self.view.pan, zoom),
+            (self.board.color, self.board.material),
+            ripple,
+        );
+        surface::paint_frame(painter, area, zoom);
+        let moving: HashSet<CardId> = match &self.drag {
+            Drag::Move { cards, .. } => cards.iter().map(|(id, _)| *id).collect(),
+            _ => HashSet::new(),
+        };
 
         for card in self.board.cards.iter().filter(|c| !hidden.contains(&c.id)) {
             let rect = self.view.rect(card.rect());
@@ -929,17 +1267,20 @@ impl App {
                 continue;
             }
             let radius = 2.0 * zoom;
-            let shadow = rect.translate(vec2(3.0, 4.0) * zoom);
-            painter.rect_filled(shadow, radius, Color32::from_black_alpha(60));
+            if !matches!(card.content, Content::Text { .. }) {
+                surface::paint_shadow(painter, rect, zoom, moving.contains(&card.id));
+            }
             let editing = self.editing.is_some_and(|(id, _)| id == card.id);
             let text_area = self.view.rect(text_rect(card));
             match &card.content {
                 Content::Note { color } => {
                     let fill = NOTE_COLORS[*color as usize % NOTE_COLORS.len()];
-                    painter.rect_filled(rect, radius, fill);
+                    self.surface.paint_paper(painter, rect, fill, zoom);
                 }
+                Content::Text { .. } => {}
                 Content::Image(data) => {
-                    painter.rect_filled(rect, radius, Color32::from_rgb(250, 250, 246));
+                    let paper = Color32::from_rgb(244, 243, 238);
+                    self.surface.paint_paper(painter, rect, paper, zoom);
                     let mut area = card.rect().shrink(PHOTO_BORDER);
                     area.max.y = card.rect().max.y - PHOTO_CAPTION;
                     let area = self.view.rect(area);
@@ -953,6 +1294,8 @@ impl App {
                         Some(texture) => {
                             let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
                             painter.image(texture.id(), area, uv, Color32::WHITE);
+                            let edge = Stroke::new(zoom.clamp(0.5, 2.0), Color32::from_black_alpha(90));
+                            painter.rect_stroke(area, 0.0, edge, StrokeKind::Inside);
                         }
                         None => {
                             let font = FontId::proportional(FONT_SIZE * zoom);
@@ -962,13 +1305,14 @@ impl App {
                 }
             }
             // Text too small to read is slow to draw and only adds noise.
-            if !editing && FONT_SIZE * zoom > 3.0 {
-                let font = FontId::proportional(FONT_SIZE * zoom);
-                let galley = painter.layout(card.text.clone(), font, INK, text_area.width());
+            if !editing && font_size(card) * zoom > 3.0 {
+                let font = FontId::proportional(font_size(card) * zoom);
+                let color = text_color(card);
+                let galley = painter.layout(card.text.clone(), font, color, text_area.width());
                 painter.with_clip_rect(text_area.expand(2.0).intersect(self.canvas)).galley(
                     text_area.min,
                     galley,
-                    INK,
+                    color,
                 );
             }
             if card.collapsed {
@@ -991,6 +1335,15 @@ impl App {
             }
         }
 
+        for ink in &self.board.ink {
+            if self.view.rect(ink.bounds).intersects(self.canvas) {
+                self.paint_ink(painter, &ink.points, ink.color, ink.width * zoom);
+            }
+        }
+        if let Drag::Draw { points } = &self.drag {
+            self.paint_ink(painter, points, self.pen_color(), self.pen_width);
+        }
+
         for link in &self.board.links {
             if let Some(points) = self.string_on_screen((link.from, Some(link.to))) {
                 let color = if self.selected_link == Some(*link) { SELECTED } else { STRING };
@@ -998,15 +1351,23 @@ impl App {
             }
         }
         for card in self.board.cards.iter().filter(|c| !hidden.contains(&c.id)) {
-            let center = self.view.to_screen(card.pin());
-            let r = self.pin_radius();
-            painter.circle_filled(center + Vec2::splat(r * 0.3), r, Color32::from_black_alpha(80));
-            painter.circle_filled(center, r, Color32::from_rgb(214, 40, 44));
-            painter.circle_filled(center - Vec2::splat(r * 0.3), r * 0.3, Color32::from_white_alpha(170));
+            if self.shows_pin(card) {
+                surface::paint_pin(painter, self.view.to_screen(card.pin()), self.pin_radius());
+            }
         }
 
         if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
             match self.drag {
+                _ if !self.canvas.contains(p) => {}
+                Drag::None | Drag::Draw { .. } if self.tool == Tool::Pen => {
+                    painter.circle_filled(p, self.pen_width / 2.0, self.pen_color());
+                }
+                Drag::None | Drag::Erase { .. } if self.tool == Tool::Eraser => {
+                    let r = self.eraser_width / 2.0;
+                    painter.circle_filled(p, r, Color32::from_white_alpha(50));
+                    painter.circle_stroke(p, r, Stroke::new(3.0, Color32::from_black_alpha(90)));
+                    painter.circle_stroke(p, r, Stroke::new(1.0, Color32::WHITE));
+                }
                 Drag::String { from } => {
                     if let Some(points) = self.string_on_screen((from, None)) {
                         self.paint_string(painter, points, STRING);
@@ -1020,29 +1381,21 @@ impl App {
                 _ => {}
             }
         }
-        if self.board.cards.is_empty() {
+        if self.board.cards.is_empty() && self.board.ink.is_empty() && self.tool == Tool::Select {
             let text = "Double-click to add a note\nDrop or paste images anywhere";
             let font = FontId::proportional(22.0);
-            painter.text(self.canvas.center(), Align2::CENTER_CENTER, text, font, INK);
+            let color = readable_on(self.board.color);
+            painter.text(area.center(), Align2::CENTER_CENTER, text, font, color);
         }
     }
 
-    fn paint_dots(&self, painter: &egui::Painter) {
-        let mut step = 40.0 * self.view.zoom;
-        while step < 28.0 {
-            step *= 2.0;
-        }
-        let first = |pan: f32, min: f32| min + (pan - min).rem_euclid(step);
-        let mut y = first(self.view.pan.y, self.canvas.top());
-        while y < self.canvas.bottom() {
-            let mut x = first(self.view.pan.x, self.canvas.left());
-            while x < self.canvas.right() {
-                let dot = pos2(x, y);
-                let offset = self.physics.ripple_offset(self.view.to_world(dot));
-                painter.circle_filled(dot + offset * self.view.zoom, 1.5, CORK_DOT);
-                x += step;
-            }
-            y += step;
+    fn paint_ink(&self, painter: &egui::Painter, points: &[Pos2], color: Color32, width: f32) {
+        let points: Vec<Pos2> = points.iter().map(|p| self.view.to_screen(*p)).collect();
+        // Round ends.
+        painter.circle_filled(points[0], width / 2.0, color);
+        painter.circle_filled(points[points.len() - 1], width / 2.0, color);
+        if points.len() > 1 {
+            painter.line(points, Stroke::new(width, color));
         }
     }
 
@@ -1055,7 +1408,7 @@ impl App {
         let back = tip - along * width * 5.0;
         let side = along.rot90() * width * 2.0;
         let long_enough = points[0].distance(points[points.len() - 1]) > 40.0;
-        painter.line(points, Stroke::new(width, color));
+        surface::paint_thread(painter, points, color, width);
         if long_enough {
             let head = vec![tip, back + side, back - side];
             painter.add(Shape::convex_polygon(head, color, Stroke::NONE));
@@ -1071,22 +1424,24 @@ impl App {
             return;
         };
         let area = self.view.rect(text_rect(card));
-        let is_note = matches!(card.content, Content::Note { .. });
-        let edit = match is_note {
-            true => egui::TextEdit::multiline(&mut card.text),
-            false => egui::TextEdit::singleline(&mut card.text).hint_text("Caption"),
+        let (color, size) = (text_color(card), font_size(card));
+        let edit = match card.content {
+            Content::Note { .. } => egui::TextEdit::multiline(&mut card.text),
+            Content::Text { .. } => egui::TextEdit::multiline(&mut card.text)
+                .hint_text(egui::RichText::new("Type here").color(color.gamma_multiply(0.5))),
+            Content::Image(_) => egui::TextEdit::singleline(&mut card.text).hint_text("Caption"),
         };
         let edit = edit
             .id(egui::Id::unique(("card-text", id)))
-            .font(FontId::proportional(FONT_SIZE * zoom))
-            .text_color(INK)
+            .font(FontId::proportional(size * zoom))
+            .text_color(color)
             .frame(egui::Frame::NONE)
             .margin(egui::Margin::ZERO)
             .desired_rows(1)
             .desired_width(area.width());
         let response = ui
             .scope(|ui| {
-                ui.visuals_mut().text_cursor.stroke.color = INK;
+                ui.visuals_mut().text_cursor.stroke.color = color;
                 ui.visuals_mut().selection.bg_fill = Color32::from_rgb(150, 190, 250);
                 ui.put(area, edit)
             })
@@ -1097,7 +1452,7 @@ impl App {
         } else if !response.has_focus() {
             self.editing = None;
         }
-        self.grow_note(ui.ctx(), id);
+        self.fit_text(ui.ctx(), id);
     }
 }
 
@@ -1105,10 +1460,68 @@ fn file_dialog() -> rfd::AsyncFileDialog {
     rfd::AsyncFileDialog::new()
 }
 
+/// A toolbar menu that stays open while you pick things in it.
+fn menu(ui: &mut Ui, button: Button<'_>, add: impl FnOnce(&mut Ui)) {
+    use egui::containers::menu::{MenuButton, MenuConfig};
+    let close = egui::PopupCloseBehavior::CloseOnClickOutside;
+    let config = MenuConfig::new().close_behavior(close);
+    MenuButton::from_button(button).config(config).ui(ui, add);
+}
+
+fn color_picker(ui: &mut Ui, color: &mut Color32) {
+    use egui::color_picker::{Alpha, color_picker_color32};
+    // Only take over the colour when it was really changed, to avoid rounding drift.
+    let mut picked = *color;
+    if color_picker_color32(ui, &mut picked, Alpha::Opaque) {
+        *color = picked;
+    }
+}
+
+fn swatch(color: Color32) -> Button<'static> {
+    Button::new("").fill(color).min_size(Vec2::splat(20.0))
+}
+
+fn resize_cursor(sides: Vec2) -> CursorIcon {
+    match (sides.x != 0.0, sides.y != 0.0) {
+        (true, true) if sides.x == sides.y => CursorIcon::ResizeNwSe,
+        (true, true) => CursorIcon::ResizeNeSw,
+        (true, false) => CursorIcon::ResizeHorizontal,
+        _ => CursorIcon::ResizeVertical,
+    }
+}
+
+/// Dark or light, whichever stands out on `background`.
+fn readable_on(background: Color32) -> Color32 {
+    let [r, g, b, _] = background.to_array().map(f32::from);
+    let brightness = 0.3 * r + 0.59 * g + 0.11 * b;
+    if brightness > 110.0 { PEN_COLORS[0] } else { PEN_COLORS[1] }
+}
+
+fn padding(card: &Card) -> Vec2 {
+    match card.content {
+        Content::Text { .. } => TEXT_PADDING,
+        _ => NOTE_PADDING,
+    }
+}
+
+fn font_size(card: &Card) -> f32 {
+    match card.content {
+        Content::Text { size, .. } => size,
+        _ => FONT_SIZE,
+    }
+}
+
+fn text_color(card: &Card) -> Color32 {
+    match card.content {
+        Content::Text { color, .. } => color,
+        _ => INK,
+    }
+}
+
 fn text_rect(card: &Card) -> Rect {
     let rect = card.rect();
     match card.content {
-        Content::Note { .. } => rect.shrink2(NOTE_PADDING),
+        Content::Note { .. } | Content::Text { .. } => rect.shrink2(padding(card)),
         Content::Image(_) => Rect::from_min_max(
             pos2(rect.left() + PHOTO_BORDER, rect.bottom() - PHOTO_CAPTION + 6.0),
             rect.max - vec2(PHOTO_BORDER, 4.0),
@@ -1120,6 +1533,8 @@ fn text_rect(card: &Card) -> Rect {
 fn resized(content: &Content, size: Vec2, delta: Vec2) -> Vec2 {
     match content {
         Content::Note { .. } => (size + delta).max(vec2(80.0, 60.0)),
+        // The height follows from the text once the drag ends.
+        Content::Text { .. } => vec2((size.x + delta.x).max(60.0), size.y),
         Content::Image(_) => {
             let border = vec2(2.0 * PHOTO_BORDER, PHOTO_BORDER + PHOTO_CAPTION);
             let photo = size - border;

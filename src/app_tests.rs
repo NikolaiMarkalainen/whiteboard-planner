@@ -20,6 +20,8 @@ impl Harness {
         };
         h.frame(vec![]);
         h.frame(vec![]);
+        // Screen distances equal board distances, which keeps the tests simple.
+        h.app.view = View { pan: h.app.canvas.center().to_vec2(), zoom: 1.0 };
         h
     }
 
@@ -210,6 +212,64 @@ fn zoom_keeps_the_point_under_the_cursor() {
 }
 
 #[test]
+fn pen_draws_and_eraser_rubs_out() {
+    let mut h = Harness::new();
+    h.key(Key::P, Modifiers::NONE);
+    h.drag(pos2(300.0, 300.0), pos2(500.0, 300.0));
+    h.single_click(pos2(600.0, 400.0));
+    assert_eq!(h.app.board.ink.len(), 2);
+    assert!(h.app.board.cards.is_empty());
+    let width = h.app.board.ink[0].bounds.width();
+    assert!((width - 204.0).abs() < 0.1, "{width}");
+    h.key(Key::E, Modifiers::NONE);
+    h.drag(pos2(400.0, 250.0), pos2(400.0, 350.0));
+    assert_eq!(h.app.board.ink.len(), 3);
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.app.board.ink.len(), 2);
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(h.app.tool == Tool::Select);
+}
+
+#[test]
+fn text_boxes_keep_text_and_vanish_when_empty() {
+    let mut h = Harness::new();
+    h.key(Key::T, Modifiers::NONE);
+    h.single_click(pos2(400.0, 300.0));
+    h.frame(vec![]);
+    h.frame(vec![Event::Text("Motive?".into())]);
+    h.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(h.app.board.cards[0].text, "Motive?");
+    assert!(matches!(h.app.board.cards[0].content, Content::Text { .. }));
+    let steps = h.app.undo.len();
+    h.key(Key::T, Modifiers::NONE);
+    h.single_click(pos2(400.0, 500.0));
+    h.frame(vec![]);
+    assert_eq!(h.app.board.cards.len(), 2);
+    h.key(Key::Escape, Modifiers::NONE);
+    assert_eq!((h.app.board.cards.len(), h.app.undo.len()), (1, steps));
+}
+
+#[test]
+fn board_expands_by_its_frame_and_by_itself() {
+    let mut h = Harness::new();
+    h.app.board.area = Rect::from_center_size(Pos2::ZERO, vec2(800.0, 500.0));
+    h.frame(vec![]);
+    let edge = h.app.view.to_screen(pos2(410.0, 0.0));
+    h.drag(edge, edge + vec2(100.0, 0.0));
+    assert!((h.app.board.area.max.x - 500.0).abs() < 0.1, "{:?}", h.app.board.area);
+    assert_eq!(h.app.board.area.min.x, -400.0);
+    let center = h.app.view.to_screen(Pos2::ZERO);
+    h.note(center, "Far");
+    h.drag(center, center + vec2(-500.0, 0.0));
+    let card = h.app.board.cards[0].rect();
+    assert!(card.min.x < -400.0 && h.app.board.area.contains_rect(card));
+    // It can't be made smaller than what is on it.
+    let edge = h.app.view.to_screen(pos2(h.app.board.area.min.x - 10.0, 0.0));
+    h.drag(edge, edge + vec2(400.0, 0.0));
+    assert!(h.app.board.area.contains_rect(card));
+}
+
+#[test]
 fn new_board_asks_before_discarding() {
     let mut h = Harness::new();
     h.note(pos2(400.0, 300.0), "x");
@@ -240,5 +300,14 @@ fn write_sample_board() {
         h.app.board.link(from, to);
     }
     h.app.board.card_mut(c).unwrap().content = Content::Note { color: 2 };
+    h.app.add_text(h.app.view.to_world(pos2(80.0, 90.0)));
+    let text = h.app.board.cards.last_mut().unwrap();
+    text.text = "Follow the string".into();
+    let circle = (0..=60).map(|i| {
+        let a = i as f32 / 60.0 * 6.4;
+        h.app.view.to_world(pos2(850.0, 300.0)) + vec2(a.cos() * 180.0, a.sin() * 150.0)
+    });
+    h.app.board.ink.push(Ink::new(circle.collect(), Color32::from_rgb(40, 100, 210), 5.0));
+    h.app.board.grow();
     h.app.board.save(Path::new(&std::env::var("SAMPLE_BOARD").unwrap())).unwrap();
 }

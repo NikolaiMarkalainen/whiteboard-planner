@@ -5,6 +5,7 @@ mod board;
 mod export;
 mod photo;
 mod physics;
+mod surface;
 
 use eframe::egui;
 

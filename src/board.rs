@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use eframe::egui::{Pos2, Rect, Vec2, pos2, vec2};
+use eframe::egui::{Color32, Pos2, Rect, Vec2, pos2, vec2};
 use rusqlite::{Connection, OpenFlags, params};
 
 pub type CardId = i64;
@@ -12,7 +12,8 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// Marks a SQLite file as one of ours ("WBPL").
 const APPLICATION_ID: i32 = 0x5742_504C;
-const FORMAT_VERSION: i32 = 1;
+/// 1: cards and strings. 2: adds board colour and texture, ink, and text boxes.
+const FORMAT_VERSION: i32 = 2;
 
 /// White border around a photo, and the strip under it for the caption.
 pub const PHOTO_BORDER: f32 = 8.0;
@@ -23,6 +24,8 @@ pub enum Content {
     Note { color: u8 },
     /// The original encoded file. Shared, so undo snapshots don't copy images.
     Image(Arc<Vec<u8>>),
+    /// Plain text straight on the board.
+    Text { color: Color32, size: f32 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -53,11 +56,130 @@ pub struct Link {
     pub to: CardId,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+/// A line drawn with the pen. Never modified once made, so copies share the points.
+#[derive(Clone, Debug)]
+pub struct Ink(Arc<InkData>);
+
+#[derive(Debug, PartialEq)]
+pub struct InkData {
+    pub points: Vec<Pos2>,
+    pub color: Color32,
+    pub width: f32,
+    pub bounds: Rect,
+}
+
+impl Ink {
+    /// `points` must not be empty. A single point is a dot.
+    pub fn new(points: Vec<Pos2>, color: Color32, width: f32) -> Self {
+        let bounds = Rect::from_points(&points).expand(width / 2.0);
+        Self(Arc::new(InkData { points, color, width, bounds }))
+    }
+
+    /// What is left after rubbing out a circle, or `None` if it wasn't touched.
+    fn erase(&self, center: Pos2, radius: f32) -> Option<Vec<Ink>> {
+        let radius = radius + self.width / 2.0;
+        if self.bounds.distance_to_pos(center) > radius {
+            return None;
+        }
+        if let [dot] = self.points[..] {
+            return (dot.distance(center) < radius).then(Vec::new);
+        }
+        let mut pieces = vec![];
+        let mut piece: Vec<Pos2> = vec![];
+        let mut touched = false;
+        for w in self.points.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            match inside_circle(a, b, center, radius) {
+                None => {
+                    if piece.is_empty() {
+                        piece.push(a);
+                    }
+                    piece.push(b);
+                }
+                Some((enter, leave)) => {
+                    touched = true;
+                    if enter > 0.0 {
+                        if piece.is_empty() {
+                            piece.push(a);
+                        }
+                        piece.push(a.lerp(b, enter));
+                    }
+                    pieces.push(std::mem::take(&mut piece));
+                    if leave < 1.0 {
+                        piece = vec![a.lerp(b, leave), b];
+                    }
+                }
+            }
+        }
+        pieces.push(piece);
+        // Drop crumbs too short to see as anything but specks.
+        let length = |p: &[Pos2]| p.windows(2).map(|w| w[0].distance(w[1])).sum::<f32>();
+        pieces.retain(|p| length(p) > self.width * 0.25);
+        touched.then(|| pieces.into_iter().map(|p| Ink::new(p, self.color, self.width)).collect())
+    }
+}
+
+impl std::ops::Deref for Ink {
+    type Target = InkData;
+    fn deref(&self) -> &InkData {
+        &self.0
+    }
+}
+
+impl PartialEq for Ink {
+    fn eq(&self, other: &Self) -> bool {
+        // Boards are compared every frame, so avoid walking every point.
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
+/// The part of a line inside a circle, as fractions along the line.
+fn inside_circle(a: Pos2, b: Pos2, center: Pos2, radius: f32) -> Option<(f32, f32)> {
+    let (d, f) = (b - a, a - center);
+    let (qa, qb, qc) = (d.length_sq(), f.dot(d), f.length_sq() - radius * radius);
+    if qa < f32::EPSILON {
+        return (qc < 0.0).then_some((0.0, 1.0));
+    }
+    let root = (qb * qb - qa * qc).max(0.0).sqrt();
+    let (enter, leave) = ((-qb - root) / qa, (-qb + root) / qa);
+    (root > 0.0 && leave > 0.0 && enter < 1.0).then_some((enter.max(0.0), leave.min(1.0)))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Material {
+    Cork,
+    Felt,
+    Chalkboard,
+    Smooth,
+}
+
+impl Material {
+    pub const ALL: [Self; 4] = [Self::Cork, Self::Felt, Self::Chalkboard, Self::Smooth];
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Board {
+    /// The surface inside the frame.
+    pub area: Rect,
+    pub color: Color32,
+    pub material: Material,
     /// Back to front.
     pub cards: Vec<Card>,
     pub links: Vec<Link>,
+    pub ink: Vec<Ink>,
+}
+
+impl Default for Board {
+    fn default() -> Self {
+        Self {
+            area: Rect::from_center_size(Pos2::ZERO, vec2(1400.0, 800.0)),
+            color: Color32::from_rgb(186, 140, 94),
+            material: Material::Cork,
+            cards: vec![],
+            links: vec![],
+            ink: vec![],
+        }
+    }
 }
 
 impl Board {
@@ -86,6 +208,32 @@ impl Board {
         self.cards.retain(|c| !ids.contains(&c.id));
         self.links
             .retain(|l| !ids.contains(&l.from) && !ids.contains(&l.to));
+    }
+
+    /// Rubs out ink along a line, splitting strokes where the eraser crosses them.
+    pub fn erase(&mut self, from: Pos2, to: Pos2, radius: f32) {
+        let steps = (from.distance(to) / (radius * 0.5)).ceil().clamp(1.0, 1000.0) as usize;
+        for step in 0..=steps {
+            let center = from.lerp(to, step as f32 / steps as f32);
+            if self.ink.iter().any(|i| i.bounds.distance_to_pos(center) <= radius + i.width) {
+                let left = |ink: &Ink| ink.erase(center, radius).unwrap_or(vec![ink.clone()]);
+                self.ink = self.ink.iter().flat_map(left).collect();
+            }
+        }
+    }
+
+    /// Everything on the board, or `None` if it is empty.
+    pub fn bounds(&self) -> Option<Rect> {
+        let hidden = self.hidden();
+        let cards = self.cards.iter().filter(|c| !hidden.contains(&c.id)).map(Card::rect);
+        cards.chain(self.ink.iter().map(|i| i.bounds)).reduce(|a, b| a.union(b))
+    }
+
+    /// Extends the board so that everything on it fits inside the frame.
+    pub fn grow(&mut self) {
+        if let Some(bounds) = self.bounds() {
+            self.area = self.area.union(bounds.expand(30.0));
+        }
     }
 
     pub fn has_children(&self, id: CardId) -> bool {
@@ -150,7 +298,15 @@ impl Board {
                 id INTEGER PRIMARY KEY, z INTEGER NOT NULL,
                 x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
                 text TEXT NOT NULL, collapsed INTEGER NOT NULL,
-                color INTEGER NOT NULL, image BLOB
+                color INTEGER NOT NULL, image BLOB, font_size REAL
+            );
+            CREATE TABLE board (
+                color INTEGER NOT NULL, material INTEGER NOT NULL,
+                x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL
+            );
+            CREATE TABLE ink (
+                z INTEGER PRIMARY KEY, color INTEGER NOT NULL, width REAL NOT NULL,
+                points BLOB NOT NULL -- x, y pairs of little-endian 32-bit floats
             );
             CREATE TABLE links (
                 parent INTEGER NOT NULL REFERENCES cards(id),
@@ -159,20 +315,35 @@ impl Board {
             );",
         )?;
         for (z, c) in self.cards.iter().enumerate() {
-            let (color, image) = match &c.content {
-                Content::Note { color } => (*color, None),
-                Content::Image(data) => (0, Some(data.as_slice())),
+            let (color, image, font_size) = match &c.content {
+                Content::Note { color } => (*color as u32, None, None),
+                Content::Image(data) => (0, Some(data.as_slice()), None),
+                Content::Text { color, size } => (pack(*color), None, Some(*size)),
             };
             tx.execute(
-                "INSERT INTO cards VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                "INSERT INTO cards VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     c.id, z as i64, c.pos.x, c.pos.y, c.size.x, c.size.y, c.text, c.collapsed,
-                    color, image
+                    color, image, font_size
                 ],
             )?;
         }
         for l in &self.links {
             tx.execute("INSERT INTO links VALUES (?1, ?2)", params![l.from, l.to])?;
+        }
+        let material = Material::ALL.iter().position(|m| *m == self.material).unwrap_or(0);
+        let (min, size) = (self.area.min, self.area.size());
+        tx.execute(
+            "INSERT INTO board VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![pack(self.color), material as i64, min.x, min.y, size.x, size.y],
+        )?;
+        for (z, ink) in self.ink.iter().enumerate() {
+            let points: Vec<u8> =
+                ink.points.iter().flat_map(|p| [p.x, p.y]).flat_map(f32::to_le_bytes).collect();
+            tx.execute(
+                "INSERT INTO ink VALUES (?1, ?2, ?3, ?4)",
+                params![z as i64, pack(ink.color), ink.width, points],
+            )?;
         }
         tx.commit()?;
         db.close().map_err(|(_, e)| e)?;
@@ -185,22 +356,29 @@ impl Board {
         if pragma("application_id")? != APPLICATION_ID {
             return Err("this is not a whiteboard file".into());
         }
-        if pragma("user_version")? > FORMAT_VERSION {
+        let version = pragma("user_version")?;
+        if version > FORMAT_VERSION {
             return Err("this board was made with a newer version of the app".into());
         }
+        let font_size = if version >= 2 { "font_size" } else { "NULL" };
         let cards = db
-            .prepare("SELECT id, x, y, w, h, text, collapsed, color, image FROM cards ORDER BY z")?
+            .prepare(&format!(
+                "SELECT id, x, y, w, h, text, collapsed, color, image, {font_size}
+                 FROM cards ORDER BY z"
+            ))?
             .query_map([], |r| {
                 let image: Option<Vec<u8>> = r.get(8)?;
+                let font_size: Option<f32> = r.get(9)?;
                 Ok(Card {
                     id: r.get(0)?,
                     pos: pos2(r.get(1)?, r.get(2)?),
                     size: vec2(r.get(3)?, r.get(4)?),
                     text: r.get(5)?,
                     collapsed: r.get(6)?,
-                    content: match image {
-                        Some(data) => Content::Image(Arc::new(data)),
-                        None => Content::Note { color: r.get(7)? },
+                    content: match (image, font_size) {
+                        (Some(data), _) => Content::Image(Arc::new(data)),
+                        (_, Some(size)) => Content::Text { color: unpack(r.get(7)?), size },
+                        _ => Content::Note { color: r.get(7)? },
                     },
                 })
             })?
@@ -209,8 +387,43 @@ impl Board {
             .prepare("SELECT parent, child FROM links ORDER BY rowid")?
             .query_map([], |r| Ok(Link { from: r.get(0)?, to: r.get(1)? }))?
             .collect::<Result<_, _>>()?;
-        Ok(Self { cards, links })
+        let mut board = Self { cards, links, ..Self::default() };
+        if version >= 2 {
+            let (color, material, area): (u32, u8, Rect) = db
+                .query_row("SELECT color, material, x, y, w, h FROM board", [], |r| {
+                    let min = pos2(r.get(2)?, r.get(3)?);
+                    let area = Rect::from_min_size(min, vec2(r.get(4)?, r.get(5)?));
+                    Ok((r.get(0)?, r.get(1)?, area))
+                })?;
+            board.area = area;
+            board.color = unpack(color);
+            board.material = Material::ALL.get(material as usize).copied().unwrap_or(Material::Cork);
+            let mut query = db.prepare("SELECT points, color, width FROM ink ORDER BY z")?;
+            let mut rows = query.query([])?;
+            while let Some(r) = rows.next()? {
+                let bytes: Vec<u8> = r.get(0)?;
+                let number = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                let points: Vec<Pos2> =
+                    bytes.chunks_exact(8).map(|b| pos2(number(b), number(&b[4..]))).collect();
+                if !points.is_empty() {
+                    board.ink.push(Ink::new(points, unpack(r.get(1)?), r.get(2)?));
+                }
+            }
+        } else {
+            board.grow();
+        }
+        Ok(board)
     }
+}
+
+/// Colours are stored as 0xRRGGBB.
+fn pack(c: Color32) -> u32 {
+    u32::from_be_bytes([0, c.r(), c.g(), c.b()])
+}
+
+fn unpack(c: u32) -> Color32 {
+    let [_, r, g, b] = c.to_be_bytes();
+    Color32::from_rgb(r, g, b)
 }
 
 #[cfg(test)]
@@ -229,7 +442,7 @@ mod tests {
     }
 
     fn board(links: &[(CardId, CardId)]) -> Board {
-        let mut b = Board { cards: (1..=4).map(note).collect(), links: vec![] };
+        let mut b = Board { cards: (1..=4).map(note).collect(), ..Board::default() };
         for &(from, to) in links {
             assert!(b.link(from, to));
         }
@@ -243,12 +456,45 @@ mod tests {
         let mut b = board(&[(1, 2), (2, 3)]);
         b.cards[3].content = Content::Image(Arc::new(vec![1, 2, 3]));
         b.cards[0].collapsed = true;
+        b.cards[2].content = Content::Text { color: Color32::from_rgb(1, 2, 3), size: 31.5 };
+        (b.color, b.material) = (Color32::from_rgb(250, 251, 252), Material::Felt);
+        b.area = Rect::from_min_size(pos2(-10.0, -20.0), vec2(3000.0, 2000.0));
+        b.ink.push(Ink::new(vec![pos2(1.5, -2.0), pos2(3.0, 4.0)], Color32::RED, 2.5));
         b.save(&path).unwrap();
         assert_eq!(Board::load(&path).unwrap(), b);
         b.cards.swap(0, 2);
         b.save(&path).unwrap();
         assert_eq!(Board::load(&path).unwrap(), b);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn opens_version_1_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.board");
+        let b = board(&[(1, 2)]);
+        b.save(&path).unwrap();
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "DROP TABLE board; DROP TABLE ink; ALTER TABLE cards DROP COLUMN font_size;
+             PRAGMA user_version = 1;",
+        )
+        .unwrap();
+        drop(db);
+        assert_eq!(Board::load(&path).unwrap(), b);
+    }
+
+    #[test]
+    fn eraser_splits_lines_and_leaves_the_rest_alone() {
+        let mut b = Board::default();
+        let line = |y| Ink::new(vec![pos2(0.0, y), pos2(100.0, y)], Color32::RED, 2.0);
+        b.ink = vec![line(0.0), line(50.0), Ink::new(vec![pos2(50.0, 5.0)], Color32::RED, 2.0)];
+        b.erase(pos2(50.0, 0.0), pos2(50.0, 0.0), 9.0);
+        let ends: Vec<_> = b.ink.iter().map(|i| (i.points[0].x.round(), i.points[1].x.round())).collect();
+        assert_eq!(ends, [(0.0, 40.0), (60.0, 100.0), (0.0, 100.0)]);
+        // A quick swipe leaves no gaps.
+        b.erase(pos2(-50.0, 0.0), pos2(150.0, 0.0), 9.0);
+        assert_eq!(b.ink, [line(50.0)]);
     }
 
     #[test]

@@ -20,6 +20,12 @@ cargo run --release
 | Make the strings swing | Click empty board near them, or move a card |
 | Add a branch | Select a card and press `B` |
 | Move a whole branch | Ctrl+drag its top card |
+| Draw | `P`, then drag; pick colour and width in the toolbar |
+| Write on the board | `T`, then click |
+| Erase drawings | `E`, then drag |
+| Back to selecting | `V` or `Esc` |
+| Board colour and texture | "Board" in the toolbar |
+| Expand the board | Drag its frame, or just put something past the edge |
 | Select several | Ctrl+click, or Shift+drag a box |
 | Delete | Select a card or string, then `Del` |
 | Undo / redo | Ctrl+Z / Ctrl+Shift+Z |
