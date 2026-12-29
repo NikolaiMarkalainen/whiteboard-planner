@@ -40,7 +40,13 @@ impl Rope {
                 from.lerp(to, t) + vec2(0.0, sag * 4.0 * t * (1.0 - t))
             })
             .collect();
-        Self { previous: points.clone(), points, awake: true, still: 0, steps: 0 }
+        Self {
+            previous: points.clone(),
+            points,
+            awake: true,
+            still: 0,
+            steps: 0,
+        }
     }
 
     fn wake(&mut self) {
@@ -79,7 +85,11 @@ impl Rope {
             self.points[SEGMENTS] = to;
         }
         let moved = before.iter().zip(&self.points).map(|(a, b)| a.distance(*b));
-        self.still = if moved.fold(0.0, f32::max) < STILL { self.still + 1 } else { 0 };
+        self.still = if moved.fold(0.0, f32::max) < STILL {
+            self.still + 1
+        } else {
+            0
+        };
         self.previous = before;
         self.steps += 1;
         if self.still >= STILL_STEPS || self.steps >= MAX_AWAKE_STEPS {
@@ -149,7 +159,11 @@ impl Physics {
                 let strength = (1.0 - away.length() / reach).max(0.0);
                 if strength > 0.0 {
                     // Dead centre has no direction, so pluck downwards.
-                    let away = if away.length() > 0.01 { away.normalized() } else { Vec2::DOWN };
+                    let away = if away.length() > 0.01 {
+                        away.normalized()
+                    } else {
+                        Vec2::DOWN
+                    };
                     rope.previous[i] -= away * (1800.0 * scale * STEP * strength * strength);
                     hit = true;
                 }
@@ -158,7 +172,11 @@ impl Physics {
                 rope.wake();
             }
         }
-        self.ripples.push(Ripple { center, scale, age: 0.0 });
+        self.ripples.push(Ripple {
+            center,
+            scale,
+            age: 0.0,
+        });
     }
 
     pub fn rippling(&self) -> bool {
@@ -209,7 +227,10 @@ mod tests {
             let points = p.points(KEY).unwrap();
             assert_eq!((points[0], points[SEGMENTS]), (A, to));
             let length: f32 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
-            assert!(length <= A.distance(to) * SLACK * 1.05 + 1.0, "stretched to {length}");
+            assert!(
+                length <= A.distance(to) * SLACK * 1.05 + 1.0,
+                "stretched to {length}"
+            );
             if to.x > 0.0 {
                 assert!(points[SEGMENTS / 2].y > A.lerp(to, 0.5).y);
             }

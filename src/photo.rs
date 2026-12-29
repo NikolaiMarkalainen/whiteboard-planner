@@ -30,9 +30,17 @@ pub fn decode(data: &[u8]) -> Result<ColorImage, Error> {
 }
 
 pub fn encode_png(img: &ColorImage) -> Result<Vec<u8>, Error> {
-    let bytes = img.pixels().iter().flat_map(|p| p.to_srgba_unmultiplied()).collect();
-    let rgba = image::RgbaImage::from_raw(img.resolution()[0] as u32, img.resolution()[1] as u32, bytes)
-        .ok_or("the clipboard image is incomplete")?;
+    let bytes = img
+        .pixels()
+        .iter()
+        .flat_map(|p| p.to_srgba_unmultiplied())
+        .collect();
+    let rgba = image::RgbaImage::from_raw(
+        img.resolution()[0] as u32,
+        img.resolution()[1] as u32,
+        bytes,
+    )
+    .ok_or("the clipboard image is incomplete")?;
     let mut out = Cursor::new(Vec::new());
     rgba.write_to(&mut out, image::ImageFormat::Png)?;
     Ok(out.into_inner())
@@ -65,7 +73,11 @@ pub fn paths_in_text(text: &str) -> Option<Vec<PathBuf>> {
             Some(uri) => {
                 let path = percent_decode(uri);
                 // Windows file links look like file:///C:/photo.png
-                let path = if cfg!(windows) { path.trim_start_matches('/') } else { &path };
+                let path = if cfg!(windows) {
+                    path.trim_start_matches('/')
+                } else {
+                    &path
+                };
                 PathBuf::from(path)
             }
             None => PathBuf::from(line),
@@ -106,7 +118,10 @@ mod tests {
     fn png_round_trip() {
         let img = ColorImage::filled([5, 3], Color32::from_rgb(10, 200, 30));
         let back = decode(&encode_png(&img).unwrap()).unwrap();
-        assert_eq!((back.resolution(), back.pixels()), (img.resolution(), img.pixels()));
+        assert_eq!(
+            (back.resolution(), back.pixels()),
+            (img.resolution(), img.pixels())
+        );
         assert!(decode(b"not an image").is_err());
     }
 

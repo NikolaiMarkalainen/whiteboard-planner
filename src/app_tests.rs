@@ -21,7 +21,10 @@ impl Harness {
         h.frame(vec![]);
         h.frame(vec![]);
         // Screen distances equal board distances, which keeps the tests simple.
-        h.app.view = View { pan: h.app.canvas.center().to_vec2(), zoom: 1.0 };
+        h.app.view = View {
+            pan: h.app.canvas.center().to_vec2(),
+            zoom: 1.0,
+        };
         h
     }
 
@@ -41,7 +44,12 @@ impl Harness {
 
     fn button(&self, pos: Pos2, pressed: bool) -> Event {
         let modifiers = self.modifiers;
-        Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers }
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers,
+        }
     }
 
     fn click(&mut self, p: Pos2) {
@@ -68,7 +76,13 @@ impl Harness {
 
     fn key(&mut self, key: Key, modifiers: Modifiers) {
         self.modifiers = modifiers;
-        let event = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+        let event = |pressed| Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        };
         self.frame(vec![event(true)]);
         self.frame(vec![event(false)]);
         self.modifiers = Modifiers::NONE;
@@ -94,7 +108,9 @@ impl Harness {
     }
 
     fn pin(&self, id: CardId) -> Pos2 {
-        self.app.view.to_screen(self.app.board.card(id).unwrap().pin())
+        self.app
+            .view
+            .to_screen(self.app.board.card(id).unwrap().pin())
     }
 }
 
@@ -204,7 +220,10 @@ fn paste_images_and_text() {
 
 #[test]
 fn zoom_keeps_the_point_under_the_cursor() {
-    let mut view = View { pan: vec2(30.0, -20.0), zoom: 1.0 };
+    let mut view = View {
+        pan: vec2(30.0, -20.0),
+        zoom: 1.0,
+    };
     let at = pos2(333.0, 222.0);
     let world = view.to_world(at);
     view.zoom_at(at, 2.5);
@@ -228,6 +247,23 @@ fn pen_draws_and_eraser_rubs_out() {
     assert_eq!(h.app.board.ink.len(), 2);
     h.key(Key::Escape, Modifiers::NONE);
     assert!(h.app.tool == Tool::Select);
+}
+
+#[test]
+fn tray_markers_and_eraser_can_be_picked_up() {
+    let mut h = Harness::new();
+    h.app.board.material = Material::Smooth;
+    h.app.view.pan.y -= 200.0; // Bring the tray into view.
+    h.frame(vec![]);
+    let items = surface::tray_items(h.app.board.area, Material::Smooth);
+    let at = |h: &Harness, i: usize| h.app.view.to_screen(items[i].0.center());
+    h.single_click(at(&h, 2));
+    assert!(h.app.tool == Tool::Pen && h.app.pen_color() == items[2].1.unwrap());
+    h.single_click(at(&h, 1));
+    assert!(h.app.pen_color() == items[1].1.unwrap());
+    h.single_click(at(&h, 4));
+    assert!(h.app.tool == Tool::Eraser);
+    assert!(h.app.board.ink.is_empty() && h.app.board.cards.is_empty());
 }
 
 #[test]
@@ -256,7 +292,11 @@ fn board_expands_by_its_frame_and_by_itself() {
     h.frame(vec![]);
     let edge = h.app.view.to_screen(pos2(410.0, 0.0));
     h.drag(edge, edge + vec2(100.0, 0.0));
-    assert!((h.app.board.area.max.x - 500.0).abs() < 0.1, "{:?}", h.app.board.area);
+    assert!(
+        (h.app.board.area.max.x - 500.0).abs() < 0.1,
+        "{:?}",
+        h.app.board.area
+    );
     assert_eq!(h.app.board.area.min.x, -400.0);
     let center = h.app.view.to_screen(Pos2::ZERO);
     h.note(center, "Far");
@@ -264,7 +304,10 @@ fn board_expands_by_its_frame_and_by_itself() {
     let card = h.app.board.cards[0].rect();
     assert!(card.min.x < -400.0 && h.app.board.area.contains_rect(card));
     // It can't be made smaller than what is on it.
-    let edge = h.app.view.to_screen(pos2(h.app.board.area.min.x - 10.0, 0.0));
+    let edge = h
+        .app
+        .view
+        .to_screen(pos2(h.app.board.area.min.x - 10.0, 0.0));
     h.drag(edge, edge + vec2(400.0, 0.0));
     assert!(h.app.board.area.contains_rect(card));
 }
@@ -285,14 +328,22 @@ fn new_board_asks_before_discarding() {
 #[ignore]
 fn write_sample_board() {
     let mut h = Harness::new();
-    let a = h.note(pos2(400.0, 200.0), "Whiteboard Planner\n\nWhat are we building?");
+    let a = h.note(
+        pos2(400.0, 200.0),
+        "Whiteboard Planner\n\nWhat are we building?",
+    );
     let b = h.note(pos2(200.0, 450.0), "Canvas\nPan, zoom, strings");
     let c = h.note(pos2(500.0, 480.0), "Planning\nStatuses, due dates");
     let pixels = (0..300 * 200)
         .map(|i| Color32::from_rgb((i % 300 * 255 / 300) as u8, (i / 300) as u8, 140))
         .collect();
     let img = egui::ColorImage::new([300, 200], pixels);
-    h.app.add_image(photo::encode_png(&img).unwrap(), h.app.view.to_world(pos2(850.0, 300.0))).unwrap();
+    h.app
+        .add_image(
+            photo::encode_png(&img).unwrap(),
+            h.app.view.to_world(pos2(850.0, 300.0)),
+        )
+        .unwrap();
     let d = h.app.board.cards.last_mut().unwrap();
     d.text = "Evidence #1".into();
     let d = d.id;
@@ -307,7 +358,14 @@ fn write_sample_board() {
         let a = i as f32 / 60.0 * 6.4;
         h.app.view.to_world(pos2(850.0, 300.0)) + vec2(a.cos() * 180.0, a.sin() * 150.0)
     });
-    h.app.board.ink.push(Ink::new(circle.collect(), Color32::from_rgb(40, 100, 210), 5.0));
+    h.app.board.ink.push(Ink::new(
+        circle.collect(),
+        Color32::from_rgb(40, 100, 210),
+        5.0,
+    ));
     h.app.board.grow();
-    h.app.board.save(Path::new(&std::env::var("SAMPLE_BOARD").unwrap())).unwrap();
+    h.app
+        .board
+        .save(Path::new(&std::env::var("SAMPLE_BOARD").unwrap()))
+        .unwrap();
 }

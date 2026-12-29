@@ -34,7 +34,9 @@ pub fn export(board: &Board, name: &str, dir: &Path) -> Result<PathBuf, Error> {
              every card as a grey box in its real place (use the positions above to tell which \
              is which). Its top-left corner is at {:.0}, {:.0} and one pixel is {scale:.2} units.\n\n\
              ![Drawing](drawing.png)\n",
-            board.ink.len(), area.min.x, area.min.y,
+            board.ink.len(),
+            area.min.x,
+            area.min.y,
         );
     }
     let path = dir.join("board.md");
@@ -49,7 +51,10 @@ fn picture(board: &Board) -> Option<(ColorImage, Rect, f32)> {
         return None;
     }
     let boxes = board.cards.iter().map(Card::rect);
-    let area = boxes.chain(board.ink.iter().map(|i| i.bounds)).reduce(|a, b| a.union(b))?.expand(20.0);
+    let area = boxes
+        .chain(board.ink.iter().map(|i| i.bounds))
+        .reduce(|a, b| a.union(b))?
+        .expand(20.0);
     let scale = (area.size().max_elem() / 1600.0).max(0.5);
     let size = (area.size() / scale).ceil();
     let (width, height) = (size.x as usize, size.y as usize);
@@ -69,13 +74,17 @@ fn picture(board: &Board) -> Option<(ColorImage, Rect, f32)> {
         let rect = card.rect();
         fill(rect.min, rect.max, Color32::from_gray(205), &|_| true);
         let inner = rect.shrink(2.0 * scale);
-        fill(rect.min, rect.max, Color32::from_gray(90), &|p| !inner.contains(p));
+        fill(rect.min, rect.max, Color32::from_gray(90), &|p| {
+            !inner.contains(p)
+        });
     }
     for ink in &board.ink {
         let radius = (ink.width / 2.0).max(scale);
         let mut dab = |c: Pos2| {
             let reach = eframe::egui::Vec2::splat(radius);
-            fill(c - reach, c + reach, ink.color, &|p| p.distance(c) <= radius);
+            fill(c - reach, c + reach, ink.color, &|p| {
+                p.distance(c) <= radius
+            });
         };
         dab(ink.points[0]);
         for w in ink.points.windows(2) {
@@ -100,7 +109,12 @@ fn markdown(board: &Board, name: &str, images: &[(CardId, String)]) -> String {
     );
     // Reading order: top to bottom, then left to right.
     let mut cards: Vec<&Card> = board.cards.iter().collect();
-    cards.sort_by(|a, b| a.pos.y.total_cmp(&b.pos.y).then(a.pos.x.total_cmp(&b.pos.x)));
+    cards.sort_by(|a, b| {
+        a.pos
+            .y
+            .total_cmp(&b.pos.y)
+            .then(a.pos.x.total_cmp(&b.pos.x))
+    });
 
     let mut seen = HashSet::new();
     let is_branch = |c: &Card| board.links.iter().any(|l| l.to == c.id);
@@ -115,11 +129,25 @@ fn markdown(board: &Board, name: &str, images: &[(CardId, String)]) -> String {
     out.push_str("\n## Cards\n");
     let list = |ids: Vec<CardId>| match ids.is_empty() {
         true => "none".to_owned(),
-        false => ids.iter().map(|id| format!("#{id}")).collect::<Vec<_>>().join(", "),
+        false => ids
+            .iter()
+            .map(|id| format!("#{id}"))
+            .collect::<Vec<_>>()
+            .join(", "),
     };
     for card in &cards {
-        let parents = board.links.iter().filter(|l| l.to == card.id).map(|l| l.from).collect();
-        let branches = board.links.iter().filter(|l| l.from == card.id).map(|l| l.to).collect();
+        let parents = board
+            .links
+            .iter()
+            .filter(|l| l.to == card.id)
+            .map(|l| l.from)
+            .collect();
+        let branches = board
+            .links
+            .iter()
+            .filter(|l| l.from == card.id)
+            .map(|l| l.to)
+            .collect();
         let kind = match &card.content {
             Content::Note { color } => {
                 format!("{} note", COLOR_NAMES[*color as usize % COLOR_NAMES.len()])
@@ -131,8 +159,13 @@ fn markdown(board: &Board, name: &str, images: &[(CardId, String)]) -> String {
             out,
             "\n### Card #{}\n\n- Type: {kind}\n- Position: {:.0}, {:.0} (size {:.0} x {:.0})\n\
              - Parents: {}\n- Branches: {}\n",
-            card.id, card.pos.x, card.pos.y, card.size.x, card.size.y,
-            list(parents), list(branches),
+            card.id,
+            card.pos.x,
+            card.pos.y,
+            card.size.x,
+            card.size.y,
+            list(parents),
+            list(branches),
         );
         if card.collapsed {
             out.push_str("- Branches are collapsed on the board\n");
@@ -160,10 +193,19 @@ fn outline(
     let mut stack = vec![(root, 0)];
     while let Some((card, depth)) = stack.pop() {
         let indent = "  ".repeat(depth);
-        let again = if seen.insert(card.id) { "" } else { " (see above)" };
+        let again = if seen.insert(card.id) {
+            ""
+        } else {
+            " (see above)"
+        };
         let _ = writeln!(out, "{indent}- #{} {}{again}", card.id, title(card));
         if again.is_empty() {
-            let is_child = |c: &&&Card| board.links.iter().any(|l| (l.from, l.to) == (card.id, c.id));
+            let is_child = |c: &&&Card| {
+                board
+                    .links
+                    .iter()
+                    .any(|l| (l.from, l.to) == (card.id, c.id))
+            };
             stack.extend(cards.iter().rev().filter(is_child).map(|c| (*c, depth + 1)));
         }
     }
@@ -210,7 +252,12 @@ mod tests {
         let mut photo = note(3, "Evidence");
         photo.content = Content::Image(Arc::new(png.clone()));
         let mut board = Board::default();
-        board.cards = vec![note(2, "Child\n```\ncode"), photo, note(1, "Root"), note(4, "")];
+        board.cards = vec![
+            note(2, "Child\n```\ncode"),
+            photo,
+            note(1, "Root"),
+            note(4, ""),
+        ];
         board.link(1, 2);
         board.link(2, 3);
         board.link(1, 3);
@@ -228,7 +275,10 @@ mod tests {
         assert!(text.contains("````text\nChild\n```\ncode\n````"), "{text}");
         assert!(text.contains("- Parents: #2, #1\n") && text.contains("- Type: blue note"));
         assert!(text.contains("![Card #3](images/card-3.png)"));
-        assert_eq!(std::fs::read(dir.path().join("out/images/card-3.png")).unwrap(), png);
+        assert_eq!(
+            std::fs::read(dir.path().join("out/images/card-3.png")).unwrap(),
+            png
+        );
     }
 
     #[test]
@@ -237,9 +287,15 @@ mod tests {
         let mut board = Board::default();
         assert!(picture(&board).is_none());
         let line = vec![pos2(0.0, 0.0), pos2(100.0, 0.0)];
-        board.ink.push(crate::board::Ink::new(line, Color32::BLUE, 6.0));
+        board
+            .ink
+            .push(crate::board::Ink::new(line, Color32::BLUE, 6.0));
         let path = export(&board, "Ink", dir.path()).unwrap();
-        assert!(std::fs::read_to_string(path).unwrap().contains("(drawing.png)"));
+        assert!(
+            std::fs::read_to_string(path)
+                .unwrap()
+                .contains("(drawing.png)")
+        );
         let png = std::fs::read(dir.path().join("drawing.png")).unwrap();
         let image = photo::decode(&png).unwrap();
         let [w, h] = image.resolution();
@@ -255,6 +311,9 @@ mod tests {
             board.link(from, to);
         }
         let text = markdown(&board, "Loop", &[]);
-        assert!(text.contains("- #1 A\n  - #2 B\n    - #3 C\n      - #1 A (see above)\n\n"), "{text}");
+        assert!(
+            text.contains("- #1 A\n  - #2 B\n    - #3 C\n      - #1 A (see above)\n\n"),
+            "{text}"
+        );
     }
 }

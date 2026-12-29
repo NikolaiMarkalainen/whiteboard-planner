@@ -52,8 +52,16 @@ const PEN_COLORS: [Color32; 8] = [
 const BOARDS: [(&str, Color32, Material); 6] = [
     ("Cork", Color32::from_rgb(186, 140, 94), Material::Cork),
     ("Dark cork", Color32::from_rgb(112, 76, 48), Material::Cork),
-    ("Whiteboard", Color32::from_rgb(252, 252, 252), Material::Smooth),
-    ("Chalkboard", Color32::from_rgb(44, 74, 60), Material::Chalkboard),
+    (
+        "Whiteboard",
+        Color32::from_rgb(251, 250, 246),
+        Material::Smooth,
+    ),
+    (
+        "Chalkboard",
+        Color32::from_rgb(44, 74, 60),
+        Material::Chalkboard,
+    ),
     ("Blue felt", Color32::from_rgb(52, 78, 120), Material::Felt),
     ("Red felt", Color32::from_rgb(128, 40, 46), Material::Felt),
 ];
@@ -94,14 +102,33 @@ impl View {
 enum Drag {
     None,
     Pan,
-    Move { start: Pos2, cards: Vec<(CardId, Pos2)> },
-    Resize { id: CardId, start: Pos2, size: Vec2 },
-    String { from: CardId },
-    Select { start: Pos2 },
-    Draw { points: Vec<Pos2> },
-    Erase { last: Pos2 },
+    Move {
+        start: Pos2,
+        cards: Vec<(CardId, Pos2)>,
+    },
+    Resize {
+        id: CardId,
+        start: Pos2,
+        size: Vec2,
+    },
+    String {
+        from: CardId,
+    },
+    Select {
+        start: Pos2,
+    },
+    Draw {
+        points: Vec<Pos2>,
+    },
+    Erase {
+        last: Pos2,
+    },
     /// Moving sides of the frame. `sides` is -1, 0 or 1 for left/right and top/bottom.
-    Frame { sides: Vec2, start: Pos2, area: Rect },
+    Frame {
+        sides: Vec2,
+        start: Pos2,
+        area: Rect,
+    },
 }
 
 /// Things that would lose unsaved work.
@@ -171,7 +198,10 @@ impl Default for App {
             redo: vec![],
             next_id: 1,
             path: None,
-            view: View { pan: Vec2::ZERO, zoom: 1.0 },
+            view: View {
+                pan: Vec2::ZERO,
+                zoom: 1.0,
+            },
             canvas: Rect::ZERO,
             fit_requested: true,
             fitted: None,
@@ -243,8 +273,12 @@ impl App {
 
     fn save_as(&mut self, ctx: &egui::Context) {
         let name = self.path.as_deref().and_then(Path::file_name);
-        let name = name.map_or("Untitled.board".into(), |n| n.to_string_lossy().into_owned());
-        let dialog = file_dialog().add_filter("Whiteboard", &["board"]).set_file_name(name);
+        let name = name.map_or("Untitled.board".into(), |n| {
+            n.to_string_lossy().into_owned()
+        });
+        let dialog = file_dialog()
+            .add_filter("Whiteboard", &["board"])
+            .set_file_name(name);
         self.pick(ctx, async move {
             let mut path = dialog.save_file().await?.path().to_owned();
             // Append only when there is no extension, so the dialog's own overwrite
@@ -277,7 +311,9 @@ impl App {
         let dialog = file_dialog().add_filter("Images", &photo::EXTENSIONS);
         self.pick(ctx, async move {
             let files = dialog.pick_files().await?;
-            Some(Picked::Images(files.iter().map(|f| f.path().to_owned()).collect()))
+            Some(Picked::Images(
+                files.iter().map(|f| f.path().to_owned()).collect(),
+            ))
         });
     }
 
@@ -326,7 +362,9 @@ impl App {
     fn export(&mut self, ctx: &egui::Context) {
         let dialog = file_dialog().set_title("Choose where to put the exported folder");
         self.pick(ctx, async move {
-            Some(Picked::Export(dialog.pick_folder().await?.path().to_owned()))
+            Some(Picked::Export(
+                dialog.pick_folder().await?.path().to_owned(),
+            ))
         });
     }
 
@@ -366,7 +404,8 @@ impl App {
     /// Records an undo step once the user has finished what they were doing.
     fn commit(&mut self) {
         if self.board != self.committed {
-            self.undo.push(std::mem::replace(&mut self.committed, self.board.clone()));
+            self.undo
+                .push(std::mem::replace(&mut self.committed, self.board.clone()));
             if self.undo.len() > UNDO_LIMIT {
                 self.undo.remove(0);
             }
@@ -399,7 +438,14 @@ impl App {
         let id = self.next_id;
         self.next_id += 1;
         let pos = center - size / 2.0;
-        self.board.cards.push(Card { id, pos, size, text, collapsed: false, content });
+        self.board.cards.push(Card {
+            id,
+            pos,
+            size,
+            text,
+            collapsed: false,
+            content,
+        });
         self.selection = HashSet::from([id]);
         self.selected_link = None;
         id
@@ -418,7 +464,10 @@ impl App {
     fn add_text(&mut self, at: Pos2) {
         let size = vec2(TEXT_WIDTH, self.text_size * 1.3 + 2.0 * TEXT_PADDING.y);
         let center = at + vec2(size.x / 2.0 - TEXT_PADDING.x, 0.0);
-        let content = Content::Text { color: self.pen_color(), size: self.text_size };
+        let content = Content::Text {
+            color: self.pen_color(),
+            size: self.text_size,
+        };
         let id = self.add_card(center, size, String::new(), content);
         self.editing = Some((id, true));
         self.tool = Tool::Select;
@@ -428,9 +477,17 @@ impl App {
     fn drop_empty_text(&mut self) {
         let editing = self.editing.map(|(id, _)| id);
         let empty = |c: &&Card| {
-            matches!(c.content, Content::Text { .. }) && c.text.trim().is_empty() && editing != Some(c.id)
+            matches!(c.content, Content::Text { .. })
+                && c.text.trim().is_empty()
+                && editing != Some(c.id)
         };
-        let ids: HashSet<CardId> = self.board.cards.iter().filter(empty).map(|c| c.id).collect();
+        let ids: HashSet<CardId> = self
+            .board
+            .cards
+            .iter()
+            .filter(empty)
+            .map(|c| c.id)
+            .collect();
         if !ids.is_empty() {
             self.board.remove_cards(&ids);
             self.selection.retain(|id| !ids.contains(id));
@@ -439,8 +496,13 @@ impl App {
 
     /// Adds a note tied to `parent`, below it and beside any existing children.
     fn add_branch(&mut self, parent: CardId) {
-        let children: Vec<CardId> =
-            self.board.links.iter().filter(|l| l.from == parent).map(|l| l.to).collect();
+        let children: Vec<CardId> = self
+            .board
+            .links
+            .iter()
+            .filter(|l| l.from == parent)
+            .map(|l| l.to)
+            .collect();
         let right = self
             .board
             .cards
@@ -448,7 +510,9 @@ impl App {
             .filter(|c| children.contains(&c.id))
             .map(|c| c.rect().right())
             .reduce(f32::max);
-        let Some(card) = self.board.card_mut(parent) else { return };
+        let Some(card) = self.board.card_mut(parent) else {
+            return;
+        };
         card.collapsed = false;
         let x = right.map_or(card.rect().center().x, |r| r + 40.0 + NOTE_SIZE.x / 2.0);
         let center = pos2(x, card.rect().bottom() + 80.0 + NOTE_SIZE.y / 2.0);
@@ -463,7 +527,10 @@ impl App {
     fn add_image(&mut self, data: Vec<u8>, center: Pos2) -> Result<(), Error> {
         let [w, h] = photo::decode(&data)?.resolution();
         let height = PHOTO_WIDTH * h as f32 / w as f32;
-        let size = vec2(PHOTO_WIDTH + 2.0 * PHOTO_BORDER, height + PHOTO_BORDER + PHOTO_CAPTION);
+        let size = vec2(
+            PHOTO_WIDTH + 2.0 * PHOTO_BORDER,
+            height + PHOTO_BORDER + PHOTO_CAPTION,
+        );
         self.add_card(center, size, String::new(), Content::Image(Arc::new(data)));
         Ok(())
     }
@@ -497,14 +564,23 @@ impl App {
     }
 
     fn with_collapsed_branches(&self, mut ids: HashSet<CardId>) -> HashSet<CardId> {
-        let collapsed = self.board.cards.iter().filter(|c| c.collapsed && ids.contains(&c.id));
-        let inside: Vec<CardId> = collapsed.flat_map(|c| self.board.descendants(c.id)).collect();
+        let collapsed = self
+            .board
+            .cards
+            .iter()
+            .filter(|c| c.collapsed && ids.contains(&c.id));
+        let inside: Vec<CardId> = collapsed
+            .flat_map(|c| self.board.descendants(c.id))
+            .collect();
         ids.extend(inside);
         ids
     }
 
     fn fit(&mut self) {
-        let bounds = self.board.area.expand(surface::FRAME);
+        let mut bounds = self.board.area.expand(surface::FRAME);
+        if !surface::tray_items(self.board.area, self.board.material).is_empty() {
+            bounds.max.y += surface::TRAY;
+        }
         let scale = self.canvas.shrink(14.0).size() / bounds.size();
         self.view.zoom = scale.min_elem().clamp(*ZOOM_RANGE.start(), 1.5);
         self.view.pan = self.canvas.center().to_vec2() - bounds.center().to_vec2() * self.view.zoom;
@@ -617,7 +693,9 @@ impl App {
             self.swallow_typing(ctx);
         }
 
-        let at = ctx.input(|i| i.pointer.latest_pos()).filter(|p| self.canvas.contains(*p));
+        let at = ctx
+            .input(|i| i.pointer.latest_pos())
+            .filter(|p| self.canvas.contains(*p));
         let at = at.map_or(self.center(), |p| self.view.to_world(p));
         for event in ctx.input(|i| i.events.clone()) {
             match event {
@@ -671,13 +749,26 @@ impl App {
             self.export(&ctx);
         }
         ui.separator();
-        if ui.button("Add note").on_hover_text("N, or double-click the board").clicked() {
+        if ui
+            .button("Add note")
+            .on_hover_text("N, or double-click the board")
+            .clicked()
+        {
             self.add_note(self.center());
         }
-        if ui.button("Add images").on_hover_text("Or drop files, or paste with Ctrl+V").clicked() {
+        if ui
+            .button("Add images")
+            .on_hover_text("Or drop files, or paste with Ctrl+V")
+            .clicked()
+        {
             self.pick_images(&ctx);
         }
         self.board_menu(ui);
+        let hint = "Add space on all sides. Or drag any side of the frame";
+        if ui.button("Expand").on_hover_text(hint).clicked() {
+            self.board.area = self.board.area.expand2(vec2(400.0, 250.0));
+            self.fit_requested = true;
+        }
         ui.separator();
         for (tool, name, hint) in [
             (Tool::Select, "Select", "Move and connect cards (V)"),
@@ -685,19 +776,32 @@ impl App {
             (Tool::Text, "Text", "Write straight on the board (T)"),
             (Tool::Eraser, "Eraser", "Rub out drawings (E)"),
         ] {
-            ui.selectable_value(&mut self.tool, tool, name).on_hover_text(hint);
+            ui.selectable_value(&mut self.tool, tool, name)
+                .on_hover_text(hint);
         }
         self.tool_options(ui);
         ui.separator();
         let can_undo = !self.undo.is_empty() || self.board != self.committed;
-        if ui.add_enabled(can_undo, Button::new("Undo")).on_hover_text("Ctrl+Z").clicked() {
+        if ui
+            .add_enabled(can_undo, Button::new("Undo"))
+            .on_hover_text("Ctrl+Z")
+            .clicked()
+        {
             self.step_history(true);
         }
         let can_redo = !self.redo.is_empty();
-        if ui.add_enabled(can_redo, Button::new("Redo")).on_hover_text("Ctrl+Shift+Z").clicked() {
+        if ui
+            .add_enabled(can_redo, Button::new("Redo"))
+            .on_hover_text("Ctrl+Shift+Z")
+            .clicked()
+        {
             self.step_history(false);
         }
-        if ui.button("Fit").on_hover_text("Show the whole board (F)").clicked() {
+        if ui
+            .button("Fit")
+            .on_hover_text("Show the whole board (F)")
+            .clicked()
+        {
             self.fit_requested = true;
         }
 
@@ -718,8 +822,13 @@ impl App {
         }
         let is_note = |c: &&mut Card| matches!(c.content, Content::Note { .. });
         let selection = &self.selection;
-        let mut notes: Vec<&mut Card> =
-            self.board.cards.iter_mut().filter(|c| selection.contains(&c.id)).filter(is_note).collect();
+        let mut notes: Vec<&mut Card> = self
+            .board
+            .cards
+            .iter_mut()
+            .filter(|c| selection.contains(&c.id))
+            .filter(is_note)
+            .collect();
         if !notes.is_empty() {
             for (i, fill) in NOTE_COLORS.into_iter().enumerate() {
                 if ui.add(swatch(fill)).clicked() {
@@ -737,7 +846,6 @@ impl App {
     }
 
     fn board_menu(&mut self, ui: &mut Ui) {
-        let mut show_all = false;
         menu(ui, Button::new("Board"), |ui| {
             for (name, color, material) in BOARDS {
                 let current = (self.board.color, self.board.material) == (color, material);
@@ -748,17 +856,15 @@ impl App {
             ui.separator();
             ui.horizontal(|ui| {
                 for material in Material::ALL {
-                    ui.selectable_value(&mut self.board.material, material, format!("{material:?}"));
+                    ui.selectable_value(
+                        &mut self.board.material,
+                        material,
+                        format!("{material:?}"),
+                    );
                 }
             });
             color_picker(ui, &mut self.board.color);
-            ui.separator();
-            if ui.button("Add space on all sides").clicked() {
-                self.board.area = self.board.area.expand2(vec2(400.0, 250.0));
-                show_all = true;
-            }
         });
-        self.fit_requested |= show_all;
     }
 
     /// Colour and size of the current tool, or of the selected text boxes.
@@ -766,10 +872,15 @@ impl App {
         let mut color = self.pen_color();
         let mut size = self.text_size;
         let selected = |c: &&Card| self.selection.contains(&c.id);
-        let text = self.board.cards.iter().filter(selected).find_map(|c| match c.content {
-            Content::Text { color, size } => Some((color, size)),
-            _ => None,
-        });
+        let text = self
+            .board
+            .cards
+            .iter()
+            .filter(selected)
+            .find_map(|c| match c.content {
+                Content::Text { color, size } => Some((color, size)),
+                _ => None,
+            });
         let restyle = self.tool == Tool::Select && text.is_some();
         if let Some(style) = text.filter(|_| restyle) {
             (color, size) = style;
@@ -814,7 +925,12 @@ impl App {
         self.text_size = size;
         if restyle {
             let mut changed = vec![];
-            for card in self.board.cards.iter_mut().filter(|c| self.selection.contains(&c.id)) {
+            for card in self
+                .board
+                .cards
+                .iter_mut()
+                .filter(|c| self.selection.contains(&c.id))
+            {
                 if let Content::Text { color: c, size: s } = &mut card.content {
                     if color != before.0 {
                         *c = color;
@@ -861,8 +977,7 @@ impl App {
     }
 
     fn canvas(&mut self, ui: &mut Ui) {
-        let (rect, response) =
-            ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let resized = self.canvas != rect;
         self.canvas = rect;
         let untouched = self.fitted == Some(self.view);
@@ -873,10 +988,17 @@ impl App {
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
 
         if response.contains_pointer() {
-            let (scroll, zoom, pointer) =
-                ui.input(|i| (i.smooth_scroll_delta(), i.zoom_delta(), i.pointer.hover_pos()));
+            let (scroll, zoom, pointer) = ui.input(|i| {
+                (
+                    i.smooth_scroll_delta(),
+                    i.zoom_delta(),
+                    i.pointer.hover_pos(),
+                )
+            });
             self.view.pan += scroll;
-            if zoom != 1.0 && let Some(pointer) = pointer {
+            if zoom != 1.0
+                && let Some(pointer) = pointer
+            {
                 self.view.zoom_at(pointer, zoom);
             }
         }
@@ -901,7 +1023,11 @@ impl App {
         let reach = self.pin_radius() + 4.0;
         let mut cards = self.board.cards.iter().rev();
         cards
-            .find(|c| !hidden.contains(&c.id) && self.shows_pin(c) && self.view.to_screen(c.pin()).distance(p) <= reach)
+            .find(|c| {
+                !hidden.contains(&c.id)
+                    && self.shows_pin(c)
+                    && self.view.to_screen(c.pin()).distance(p) <= reach
+            })
             .map(|c| c.id)
     }
 
@@ -909,7 +1035,11 @@ impl App {
     fn shows_pin(&self, card: &Card) -> bool {
         !matches!(card.content, Content::Text { .. })
             || self.selection.contains(&card.id)
-            || self.board.links.iter().any(|l| l.from == card.id || l.to == card.id)
+            || self
+                .board
+                .links
+                .iter()
+                .any(|l| l.from == card.id || l.to == card.id)
     }
 
     /// Which sides of the frame are under the pointer, if any.
@@ -920,9 +1050,37 @@ impl App {
             return None;
         }
         let side = |v: f32, min: f32, max: f32| {
-            if v < min { -1.0 } else if v > max { 1.0 } else { 0.0 }
+            if v < min {
+                -1.0
+            } else if v > max {
+                1.0
+            } else {
+                0.0
+            }
         };
-        Some(vec2(side(p.x, inner.min.x, inner.max.x), side(p.y, inner.min.y, inner.max.y)))
+        Some(vec2(
+            side(p.x, inner.min.x, inner.max.x),
+            side(p.y, inner.min.y, inner.max.y),
+        ))
+    }
+
+    /// The marker, chalk or eraser under the pointer. `Some(None)` is the eraser.
+    fn tray_item_at(&self, p: Pos2) -> Option<Option<Color32>> {
+        let world = self.view.to_world(p);
+        let items = surface::tray_items(self.board.area, self.board.material);
+        items
+            .iter()
+            .find(|(r, _)| r.expand(5.0).contains(world))
+            .map(|(_, color)| *color)
+    }
+
+    fn pick_up(&mut self, item: Option<Color32>) {
+        self.tool = if item.is_some() {
+            Tool::Pen
+        } else {
+            Tool::Eraser
+        };
+        self.pen_color = item.or(self.pen_color);
     }
 
     /// Pen and eraser. These follow every mouse event rather than one position per
@@ -931,11 +1089,20 @@ impl App {
         let radius = self.eraser_width / 2.0 / self.view.zoom;
         for event in ui.input(|i| i.events.clone()) {
             match event {
-                egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, .. } => {
+                egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    ..
+                } => {
                     let at = self.view.to_world(pos);
                     if !pressed {
                         self.finish_drawing();
-                    } else if response.contains_pointer() && self.canvas.contains(pos) {
+                    } else if !response.contains_pointer() {
+                        // Pressed on something in front of the board.
+                    } else if let Some(item) = self.tray_item_at(pos) {
+                        self.pick_up(item);
+                    } else {
                         self.drag = match self.tool {
                             Tool::Eraser => {
                                 self.board.erase(at, at, radius);
@@ -949,7 +1116,10 @@ impl App {
                     let at = self.view.to_world(pos);
                     match &mut self.drag {
                         Drag::Draw { points } => {
-                            if points.last().is_none_or(|p| p.distance(at) * self.view.zoom > 1.0) {
+                            if points
+                                .last()
+                                .is_none_or(|p| p.distance(at) * self.view.zoom > 1.0)
+                            {
                                 points.push(at);
                             }
                         }
@@ -973,7 +1143,9 @@ impl App {
             && let Drag::Draw { points } = std::mem::replace(&mut self.drag, Drag::None)
         {
             let width = self.pen_width / self.view.zoom;
-            self.board.ink.push(Ink::new(points, self.pen_color(), width));
+            self.board
+                .ink
+                .push(Ink::new(points, self.pen_color(), width));
         }
     }
 
@@ -981,9 +1153,13 @@ impl App {
         let near = |l: &&Link| {
             let visible = !hidden.contains(&l.from) && !hidden.contains(&l.to);
             visible
-                && self.string_on_screen((l.from, Some(l.to))).is_some_and(|points| {
-                    points.windows(2).any(|w| distance_to_segment(p, w[0], w[1]) < 6.0)
-                })
+                && self
+                    .string_on_screen((l.from, Some(l.to)))
+                    .is_some_and(|points| {
+                        points
+                            .windows(2)
+                            .any(|w| distance_to_segment(p, w[0], w[1]) < 6.0)
+                    })
         };
         self.board.links.iter().rev().find(near).copied()
     }
@@ -1055,7 +1231,8 @@ impl App {
                 Drag::Frame { sides, start, area } => {
                     // The frame can't be pushed past what is on the board.
                     let keep = self.board.bounds().map(|b| b.expand(30.0));
-                    let keep = keep.unwrap_or(Rect::from_center_size(area.center(), vec2(300.0, 200.0)));
+                    let keep =
+                        keep.unwrap_or(Rect::from_center_size(area.center(), vec2(300.0, 200.0)));
                     let moved = world - *start;
                     let mut new = *area;
                     if sides.x < 0.0 {
@@ -1086,6 +1263,12 @@ impl App {
 
         if drawing {
             // Clicks were handled by the pen or eraser.
+        } else if let Some(p) = pointer
+            && let Some(item) = self.tray_item_at(p)
+        {
+            if response.clicked() {
+                self.pick_up(item);
+            }
         } else if self.tool == Tool::Text {
             if response.clicked()
                 && let Some(p) = pointer
@@ -1104,12 +1287,18 @@ impl App {
         } else if response.clicked()
             && let Some(p) = pointer
         {
-            let card = self.pin_at(p, hidden).or(self.card_at(p, hidden).map(|c| c.id));
+            let card = self
+                .pin_at(p, hidden)
+                .or(self.card_at(p, hidden).map(|c| c.id));
             // Strings are drawn over cards, but a card is the likelier target there.
-            self.selected_link =
-                if card.is_none() { self.string_at(p, hidden) } else { None };
+            self.selected_link = if card.is_none() {
+                self.string_at(p, hidden)
+            } else {
+                None
+            };
             if card.is_none() {
-                self.physics.push(self.view.to_world(p), 1.0 / self.view.zoom);
+                self.physics
+                    .push(self.view.to_world(p), 1.0 / self.view.zoom);
             }
             if !modifiers.command {
                 self.selection.clear();
@@ -1133,6 +1322,7 @@ impl App {
                 Drag::String { .. } | Drag::Select { .. } => CursorIcon::Crosshair,
                 Drag::Frame { sides, .. } => resize_cursor(*sides),
                 Drag::Draw { .. } | Drag::Erase { .. } => CursorIcon::None,
+                Drag::None if self.tray_item_at(p).is_some() => CursorIcon::PointingHand,
                 Drag::None if drawing => CursorIcon::None,
                 Drag::None if self.tool == Tool::Text => CursorIcon::Text,
                 Drag::None if self.pin_at(p, hidden).is_some() => CursorIcon::Crosshair,
@@ -1161,11 +1351,19 @@ impl App {
         if let Some(card) = self.single_selection().and_then(|id| self.board.card(id))
             && self.resize_handle(card).contains(origin)
         {
-            return Drag::Resize { id: card.id, start, size: card.size };
+            return Drag::Resize {
+                id: card.id,
+                start,
+                size: card.size,
+            };
         }
         let Some(id) = self.card_at(origin, hidden).map(|c| c.id) else {
             return match self.frame_at(origin) {
-                Some(sides) => Drag::Frame { sides, start, area: self.board.area },
+                Some(sides) => Drag::Frame {
+                    sides,
+                    start,
+                    area: self.board.area,
+                },
                 None if modifiers.shift => Drag::Select { start },
                 None => Drag::Pan,
             };
@@ -1182,19 +1380,18 @@ impl App {
         }
         self.board.raise(&moving);
         let cards = self.board.cards.iter().filter(|c| moving.contains(&c.id));
-        Drag::Move { start, cards: cards.map(|c| (c.id, c.pos)).collect() }
+        Drag::Move {
+            start,
+            cards: cards.map(|c| (c.id, c.pos)).collect(),
+        }
     }
 
-    fn finish_drag(
-        &mut self,
-        ctx: &egui::Context,
-        drag: Drag,
-        p: Pos2,
-        hidden: &HashSet<CardId>,
-    ) {
+    fn finish_drag(&mut self, ctx: &egui::Context, drag: Drag, p: Pos2, hidden: &HashSet<CardId>) {
         match drag {
             Drag::String { from } => {
-                let target = self.pin_at(p, hidden).or(self.card_at(p, hidden).map(|c| c.id));
+                let target = self
+                    .pin_at(p, hidden)
+                    .or(self.card_at(p, hidden).map(|c| c.id));
                 match target {
                     Some(to) => {
                         self.board.link(from, to);
@@ -1225,7 +1422,9 @@ impl App {
 
     /// Makes a note tall enough for its text, and a text box exactly as tall as its text.
     fn fit_text(&mut self, ctx: &egui::Context, id: CardId) {
-        let Some(card) = self.board.card_mut(id) else { return };
+        let Some(card) = self.board.card_mut(id) else {
+            return;
+        };
         let padding = padding(card);
         let width = card.size.x - 2.0 * padding.x;
         let font = FontId::proportional(font_size(card));
@@ -1244,10 +1443,14 @@ impl App {
         let painter = ui.painter();
         let zoom = self.view.zoom;
         let area = self.view.rect(self.board.area);
-        surface::paint_wall(painter, self.canvas, area, zoom);
+        self.surface
+            .paint_wall(painter, self.canvas, area, (self.view.pan, zoom));
         let ripple = |p: Pos2| self.physics.ripple_offset(self.view.to_world(p)) * zoom;
-        let ripple: Option<&dyn Fn(Pos2) -> Vec2> =
-            if self.physics.rippling() { Some(&ripple) } else { None };
+        let ripple: Option<&dyn Fn(Pos2) -> Vec2> = if self.physics.rippling() {
+            Some(&ripple)
+        } else {
+            None
+        };
         self.surface.paint_board(
             painter,
             (area, self.canvas),
@@ -1256,6 +1459,26 @@ impl App {
             ripple,
         );
         surface::paint_frame(painter, area, zoom, self.board.material);
+        let pointer = ui.input(|i| i.pointer.hover_pos());
+        let grabbed = match self.drag {
+            Drag::Frame { sides, .. } => Some(sides),
+            Drag::None if self.tool == Tool::Select => pointer
+                .filter(|p| self.canvas.contains(*p) && self.card_at(*p, hidden).is_none())
+                .filter(|p| self.tray_item_at(*p).is_none())
+                .and_then(|p| self.frame_at(p)),
+            _ => None,
+        };
+        if let Some(sides) = grabbed {
+            surface::highlight_frame(painter, area, zoom, sides);
+        }
+        let to_screen = |r: Rect| self.view.rect(r);
+        surface::paint_tray(
+            painter,
+            self.board.area,
+            self.board.material,
+            zoom,
+            &to_screen,
+        );
         let moving: HashSet<CardId> = match &self.drag {
             Drag::Move { cards, .. } => cards.iter().map(|(id, _)| *id).collect(),
             _ => HashSet::new(),
@@ -1285,18 +1508,28 @@ impl App {
                         let options = egui::TextureOptions::LINEAR
                             .with_mipmap_mode(Some(egui::TextureFilter::Linear));
                         let img = photo::decode(data).ok()?;
-                        Some(ui.ctx().load_texture(format!("card-{}", card.id), img, options))
+                        Some(
+                            ui.ctx()
+                                .load_texture(format!("card-{}", card.id), img, options),
+                        )
                     });
                     match texture {
                         Some(texture) => {
                             let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
                             painter.image(texture.id(), area, uv, Color32::WHITE);
-                            let edge = Stroke::new(zoom.clamp(0.5, 2.0), Color32::from_black_alpha(90));
+                            let edge =
+                                Stroke::new(zoom.clamp(0.5, 2.0), Color32::from_black_alpha(90));
                             painter.rect_stroke(area, 0.0, edge, StrokeKind::Inside);
                         }
                         None => {
                             let font = FontId::proportional(FONT_SIZE * zoom);
-                            painter.text(area.center(), Align2::CENTER_CENTER, "Unreadable image", font, INK);
+                            painter.text(
+                                area.center(),
+                                Align2::CENTER_CENTER,
+                                "Unreadable image",
+                                font,
+                                INK,
+                            );
                         }
                     }
                 }
@@ -1306,11 +1539,9 @@ impl App {
                 let font = FontId::proportional(font_size(card) * zoom);
                 let color = text_color(card);
                 let galley = painter.layout(card.text.clone(), font, color, text_area.width());
-                painter.with_clip_rect(text_area.expand(2.0).intersect(self.canvas)).galley(
-                    text_area.min,
-                    galley,
-                    color,
-                );
+                painter
+                    .with_clip_rect(text_area.expand(2.0).intersect(self.canvas))
+                    .galley(text_area.min, galley, color);
             }
             if card.collapsed {
                 let count = self.board.descendants(card.id).len();
@@ -1343,7 +1574,11 @@ impl App {
 
         for link in &self.board.links {
             if let Some(points) = self.string_on_screen((link.from, Some(link.to))) {
-                let color = if self.selected_link == Some(*link) { SELECTED } else { STRING };
+                let color = if self.selected_link == Some(*link) {
+                    SELECTED
+                } else {
+                    STRING
+                };
                 self.paint_string(painter, points, color);
             }
         }
@@ -1414,7 +1649,9 @@ impl App {
 
     /// The text box laid over the card being edited.
     fn editor(&mut self, ui: &mut Ui, hidden: &HashSet<CardId>) {
-        let Some((id, focus)) = self.editing else { return };
+        let Some((id, focus)) = self.editing else {
+            return;
+        };
         let zoom = self.view.zoom;
         let Some(card) = self.board.card_mut(id).filter(|_| !hidden.contains(&id)) else {
             self.editing = None;
@@ -1491,7 +1728,11 @@ fn resize_cursor(sides: Vec2) -> CursorIcon {
 fn readable_on(background: Color32) -> Color32 {
     let [r, g, b, _] = background.to_array().map(f32::from);
     let brightness = 0.3 * r + 0.59 * g + 0.11 * b;
-    if brightness > 110.0 { PEN_COLORS[0] } else { PEN_COLORS[1] }
+    if brightness > 110.0 {
+        PEN_COLORS[0]
+    } else {
+        PEN_COLORS[1]
+    }
 }
 
 fn padding(card: &Card) -> Vec2 {
@@ -1520,7 +1761,10 @@ fn text_rect(card: &Card) -> Rect {
     match card.content {
         Content::Note { .. } | Content::Text { .. } => rect.shrink2(padding(card)),
         Content::Image(_) => Rect::from_min_max(
-            pos2(rect.left() + PHOTO_BORDER, rect.bottom() - PHOTO_CAPTION + 6.0),
+            pos2(
+                rect.left() + PHOTO_BORDER,
+                rect.bottom() - PHOTO_CAPTION + 6.0,
+            ),
             rect.max - vec2(PHOTO_BORDER, 4.0),
         ),
     }

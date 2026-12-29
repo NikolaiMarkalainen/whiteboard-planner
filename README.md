@@ -23,9 +23,10 @@ cargo run --release
 | Draw | `P`, then drag; pick colour and width in the toolbar |
 | Write on the board | `T`, then click |
 | Erase drawings | `E`, then drag |
+| Pick up a marker | Click one on the tray (whiteboard and chalkboard) |
 | Back to selecting | `V` or `Esc` |
 | Board colour and texture | "Board" in the toolbar |
-| Expand the board | Drag its frame, or just put something past the edge |
+| Expand the board | "Expand" in the toolbar, drag any side of the frame, or just put something past the edge |
 | Select several | Ctrl+click, or Shift+drag a box |
 | Delete | Select a card or string, then `Del` |
 | Undo / redo | Ctrl+Z / Ctrl+Shift+Z |
