@@ -31,14 +31,22 @@ const UNDO_LIMIT: usize = 200;
 const STRING: Color32 = Color32::from_rgb(190, 24, 32);
 const SELECTED: Color32 = Color32::from_rgb(40, 120, 240);
 const INK: Color32 = Color32::from_rgb(35, 32, 28);
-const NOTE_COLORS: [Color32; 5] = [
+/// Boards store positions in this list, so only add to the end.
+const NOTE_COLORS: [Color32; 10] = [
     Color32::from_rgb(255, 226, 92),
     Color32::from_rgb(255, 160, 188),
     Color32::from_rgb(132, 208, 250),
     Color32::from_rgb(172, 228, 126),
     Color32::from_rgb(250, 248, 240),
+    Color32::from_rgb(255, 184, 96),
+    Color32::from_rgb(255, 134, 122),
+    Color32::from_rgb(204, 172, 246),
+    Color32::from_rgb(120, 222, 208),
+    Color32::from_rgb(206, 210, 216),
 ];
-
+/// Thumbnails of images attached to a note.
+const THUMB: f32 = 46.0;
+const THUMB_GAP: f32 = 7.0;
 const PEN_COLORS: [Color32; 8] = [
     INK,
     Color32::from_rgb(245, 243, 236),
@@ -143,6 +151,7 @@ enum Picked {
     Open(PathBuf),
     Save(PathBuf),
     Images(Vec<PathBuf>),
+    Attachments(CardId, Vec<PathBuf>),
     Export(PathBuf),
 }
 
@@ -153,7 +162,7 @@ pub struct App {
     saved: Board,
     undo: Vec<Board>,
     redo: Vec<Board>,
-    /// Never goes backwards, not even on undo, so textures can be keyed by id.
+    /// Never goes backwards, not even on undo.
     next_id: CardId,
     path: Option<PathBuf>,
 
@@ -177,8 +186,12 @@ pub struct App {
     pen_width: f32,
     eraser_width: f32,
     text_size: f32,
+    /// Colour for new notes, as an index into `NOTE_COLORS`.
+    note_color: u8,
+    /// The image opened large: its card, and which attachment (`None` is the photo itself).
+    viewer: Option<(CardId, Option<usize>)>,
 
-    textures: HashMap<CardId, Option<TextureHandle>>,
+    textures: Textures,
     /// An open file dialog, running off the UI thread.
     dialog: Option<Receiver<Option<Picked>>>,
     confirm: Option<Leave>,
@@ -216,7 +229,9 @@ impl Default for App {
             pen_width: 4.0,
             eraser_width: 30.0,
             text_size: 26.0,
-            textures: HashMap::new(),
+            note_color: 0,
+            viewer: None,
+            textures: Textures::default(),
             dialog: None,
             confirm: None,
             after_save: None,
@@ -252,6 +267,7 @@ impl App {
             pen_width: self.pen_width,
             eraser_width: self.eraser_width,
             text_size: self.text_size,
+            note_color: self.note_color,
             title: std::mem::take(&mut self.title),
             ..Self::default()
         };
@@ -307,6 +323,15 @@ impl App {
         }
     }
 
+    fn pick_attachments(&mut self, ctx: &egui::Context, id: CardId) {
+        let dialog = file_dialog().add_filter("Images", &photo::EXTENSIONS);
+        self.pick(ctx, async move {
+            let files = dialog.pick_files().await?;
+            let paths = files.iter().map(|f| f.path().to_owned()).collect();
+            Some(Picked::Attachments(id, paths))
+        });
+    }
+
     fn pick_images(&mut self, ctx: &egui::Context) {
         let dialog = file_dialog().add_filter("Images", &photo::EXTENSIONS);
         self.pick(ctx, async move {
@@ -349,6 +374,7 @@ impl App {
             Some(Picked::Open(path)) => self.open(path),
             Some(Picked::Save(path)) => self.save_to(ctx, path),
             Some(Picked::Images(paths)) => self.add_files(&paths, self.center()),
+            Some(Picked::Attachments(id, paths)) => self.attach_files(ctx, id, &paths),
             Some(Picked::Export(folder)) => self.export_into(&folder),
             None => self.after_save = None,
         }
@@ -445,6 +471,7 @@ impl App {
             text,
             collapsed: false,
             content,
+            attachments: vec![],
         });
         self.selection = HashSet::from([id]);
         self.selected_link = None;
@@ -452,7 +479,14 @@ impl App {
     }
 
     fn add_note(&mut self, center: Pos2) -> CardId {
-        let id = self.add_card(center, NOTE_SIZE, String::new(), Content::Note { color: 0 });
+        let id = self.add_card(
+            center,
+            NOTE_SIZE,
+            String::new(),
+            Content::Note {
+                color: self.note_color,
+            },
+        );
         self.editing = Some((id, true));
         id
     }
@@ -552,6 +586,41 @@ impl App {
         }
     }
 
+    /// The note that added images belong to: the one being typed in, or the only one
+    /// selected.
+    fn attach_target(&self) -> Option<CardId> {
+        let id = self.editing.map(|(id, _)| id).or(self.single_selection())?;
+        let card = self.board.card(id)?;
+        matches!(card.content, Content::Note { .. }).then_some(id)
+    }
+
+    fn attach(&mut self, ctx: &egui::Context, id: CardId, data: Vec<u8>) -> Result<(), Error> {
+        photo::decode(&data)?;
+        if let Some(card) = self.board.card_mut(id) {
+            card.attachments.push(Arc::new(data));
+            self.fit_text(ctx, id);
+            self.status = "Attached to the note. Click the thumbnail to enlarge it.".into();
+        }
+        Ok(())
+    }
+
+    fn attach_files(&mut self, ctx: &egui::Context, id: CardId, paths: &[PathBuf]) {
+        for path in paths {
+            let data = std::fs::read(path).map_err(Error::from);
+            if let Err(e) = data.and_then(|data| self.attach(ctx, id, data)) {
+                self.status = format!("Couldn't attach {}: {e}", path.display());
+            }
+        }
+    }
+
+    /// Images from outside go onto the selected note, or else onto the board.
+    fn receive_files(&mut self, ctx: &egui::Context, paths: &[PathBuf], at: Pos2) {
+        match self.attach_target() {
+            Some(id) => self.attach_files(ctx, id, paths),
+            None => self.add_files(paths, at),
+        }
+    }
+
     fn delete_selected(&mut self) {
         if let Some(link) = self.selected_link.take() {
             self.board.links.retain(|l| *l != link);
@@ -596,7 +665,7 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.confirm = Some(Leave::Quit);
         }
-        if self.confirm.is_none() {
+        if self.confirm.is_none() && self.viewer.is_none() {
             self.shortcuts(&ctx);
         }
 
@@ -623,6 +692,7 @@ impl App {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.canvas(ui));
+        self.view_image(&ctx);
         self.confirm_dialog(&ctx);
 
         self.drop_empty_text();
@@ -654,6 +724,26 @@ impl App {
         } else if pressed(CTRL, Key::N) {
             self.try_leave(ctx, Leave::New);
         }
+        let at = ctx
+            .input(|i| i.pointer.latest_pos())
+            .filter(|p| self.canvas.contains(*p));
+        let at = at.map_or(self.center(), |p| self.view.to_world(p));
+        for event in ctx.input(|i| i.events.clone()) {
+            if let egui::Event::PasteImage(img) = event {
+                let target = self.attach_target();
+                let result = photo::encode_png(&img).and_then(|data| match target {
+                    Some(id) => self.attach(ctx, id, data),
+                    None => self.add_image(data, at),
+                });
+                if let Err(e) = result {
+                    self.status = format!("Couldn't paste the image: {e}");
+                }
+            }
+        }
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        let dropped: Vec<PathBuf> = dropped.iter().map(|f| f.path().to_owned()).collect();
+        self.receive_files(ctx, &dropped, at);
+
         if self.editing.is_some() || ctx.text_edit_focused() {
             return; // Everything below belongs to the text editor while typing.
         }
@@ -693,32 +783,20 @@ impl App {
             self.swallow_typing(ctx);
         }
 
-        let at = ctx
-            .input(|i| i.pointer.latest_pos())
-            .filter(|p| self.canvas.contains(*p));
-        let at = at.map_or(self.center(), |p| self.view.to_world(p));
         for event in ctx.input(|i| i.events.clone()) {
-            match event {
-                egui::Event::PasteImage(img) => {
-                    let result = photo::encode_png(&img).and_then(|data| self.add_image(data, at));
-                    if let Err(e) = result {
-                        self.status = format!("Couldn't paste the image: {e}");
-                    }
-                }
-                egui::Event::Paste(text) => match photo::paths_in_text(&text) {
-                    Some(paths) => self.add_files(&paths, at),
+            if let egui::Event::Paste(text) = event {
+                match photo::paths_in_text(&text) {
+                    Some(paths) => self.receive_files(ctx, &paths, at),
                     None => {
-                        let content = Content::Note { color: 0 };
+                        let content = Content::Note {
+                            color: self.note_color,
+                        };
                         let id = self.add_card(at, NOTE_SIZE, text.trim().into(), content);
                         self.fit_text(ctx, id);
                     }
-                },
-                _ => {}
+                }
             }
         }
-        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
-        let dropped: Vec<PathBuf> = dropped.iter().map(|f| f.path().to_owned()).collect();
-        self.add_files(&dropped, at);
     }
 
     /// Stops the "n" of the N shortcut from ending up in the new note.
@@ -756,6 +834,7 @@ impl App {
         {
             self.add_note(self.center());
         }
+        self.note_color_menu(ui);
         if ui
             .button("Add images")
             .on_hover_text("Or drop files, or paste with Ctrl+V")
@@ -820,28 +899,137 @@ impl App {
                 }
             }
         }
-        let is_note = |c: &&mut Card| matches!(c.content, Content::Note { .. });
-        let selection = &self.selection;
-        let mut notes: Vec<&mut Card> = self
-            .board
-            .cards
-            .iter_mut()
-            .filter(|c| selection.contains(&c.id))
-            .filter(is_note)
-            .collect();
-        if !notes.is_empty() {
-            for (i, fill) in NOTE_COLORS.into_iter().enumerate() {
-                if ui.add(swatch(fill)).clicked() {
-                    for note in &mut notes {
-                        note.content = Content::Note { color: i as u8 };
-                    }
-                }
+        if let Some(id) = self.attach_target() {
+            let hint = "Or select the note and drop or paste an image";
+            if ui.button("Attach image").on_hover_text(hint).clicked() {
+                self.pick_attachments(&ctx, id);
             }
         }
         if (!self.selection.is_empty() || self.selected_link.is_some())
             && ui.button("Delete").on_hover_text("Del").clicked()
         {
             self.delete_selected();
+        }
+    }
+
+    /// Colour of the selected notes, and of new ones.
+    fn note_color_menu(&mut self, ui: &mut Ui) {
+        let is_selected = |c: &Card| self.selection.contains(&c.id);
+        let selected = self.board.cards.iter().filter(|c| is_selected(c));
+        let selected = selected.filter_map(|c| match c.content {
+            Content::Note { color } => Some(color),
+            _ => None,
+        });
+        let current = selected.last().unwrap_or(self.note_color);
+        let fill = NOTE_COLORS[current as usize % NOTE_COLORS.len()];
+        let label = egui::RichText::new("Note colour").color(INK);
+        let mut picked = None;
+        menu(ui, Button::new(label).fill(fill), |ui| {
+            egui::Grid::new("note-colors").show(ui, |ui| {
+                for (i, color) in NOTE_COLORS.into_iter().enumerate() {
+                    let button = Button::new("").fill(color).min_size(Vec2::splat(32.0));
+                    if ui.add(button).clicked() {
+                        picked = Some(i as u8);
+                    }
+                    if i % 5 == 4 {
+                        ui.end_row();
+                    }
+                }
+            });
+        });
+        let Some(picked) = picked else { return };
+        self.note_color = picked;
+        for card in &mut self.board.cards {
+            if self.selection.contains(&card.id)
+                && let Content::Note { color } = &mut card.content
+            {
+                *color = picked;
+            }
+        }
+    }
+
+    /// Shows an image as large as the window allows.
+    fn view_image(&mut self, ctx: &egui::Context) {
+        let Some((id, index)) = self.viewer else {
+            return;
+        };
+        let Some(card) = self.board.card(id) else {
+            self.viewer = None;
+            return;
+        };
+        let data = match (&card.content, index) {
+            (Content::Image(data), None) => Some(data.clone()),
+            (_, Some(i)) => card.attachments.get(i).cloned(),
+            _ => None,
+        };
+        let Some(data) = data else {
+            self.viewer = None;
+            return;
+        };
+        let count = card.attachments.len();
+        let room = ctx.content_rect().size() - vec2(80.0, 130.0);
+        let texture = self.textures.get(ctx, &data);
+        let (mut step, mut remove, mut move_out, mut close) = (0, false, false, false);
+        let modal = egui::Modal::new(egui::Id::unique("viewer")).show(ctx, |ui| {
+            match texture {
+                Some(texture) => {
+                    let size = texture.resolution_vec2();
+                    // Small pictures are enlarged a little, but not into a blur.
+                    let scale = (room / size).min_elem().min(3.0);
+                    let image = egui::Image::new((texture.id(), size * scale));
+                    ui.horizontal(|ui| {
+                        // Centre pictures narrower than the row of buttons.
+                        ui.add_space(((410.0 - size.x * scale) / 2.0).max(0.0));
+                        close = ui.add(image.sense(Sense::click())).clicked();
+                    });
+                }
+                None => {
+                    ui.label("This image can't be read.");
+                }
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if let Some(i) = index {
+                    if count > 1 {
+                        if ui.button("Previous").clicked() {
+                            step = count - 1;
+                        }
+                        ui.label(format!("{} of {count}", i + 1));
+                        if ui.button("Next").clicked() {
+                            step = 1;
+                        }
+                        ui.separator();
+                    }
+                    let hint = "Turn it into a photo card of its own";
+                    move_out = ui.button("Move to board").on_hover_text(hint).clicked();
+                    remove = ui.button("Remove").clicked();
+                }
+                close |= ui.button("Close").clicked();
+            });
+        });
+        if let Some(i) = index
+            && count > 1
+        {
+            if ctx.input(|i| i.key_pressed(Key::ArrowRight)) {
+                step = 1;
+            } else if ctx.input(|i| i.key_pressed(Key::ArrowLeft)) {
+                step = count - 1;
+            }
+            self.viewer = Some((id, Some((i + step) % count)));
+        }
+        if let Some(i) = index
+            && (remove || move_out)
+            && let Some(card) = self.board.card_mut(id)
+        {
+            card.attachments.remove(i);
+            let beside = card.rect().right_center() + vec2(PHOTO_WIDTH / 2.0 + 40.0, 0.0);
+            if move_out && let Err(e) = self.add_image(data.to_vec(), beside) {
+                self.status = format!("Couldn't move the image: {e}");
+            }
+            close = true;
+        }
+        if close || modal.should_close() {
+            self.viewer = None;
         }
     }
 
@@ -1029,6 +1217,14 @@ impl App {
                     && self.view.to_screen(c.pin()).distance(p) <= reach
             })
             .map(|c| c.id)
+    }
+
+    /// The image under the pointer that a click would enlarge.
+    fn image_at(&self, p: Pos2, hidden: &HashSet<CardId>) -> Option<(CardId, Option<usize>)> {
+        let card = self.card_at(p, hidden)?;
+        let world = self.view.to_world(p);
+        let index = thumbs(card).iter().position(|r| r.contains(world))?;
+        Some((card.id, Some(index)))
     }
 
     /// Plain text looks plain until it is selected or tied to something.
@@ -1275,11 +1471,23 @@ impl App {
             {
                 self.add_text(self.view.to_world(p));
             }
+        } else if response.clicked()
+            && let Some(p) = pointer
+            && self.pin_at(p, hidden).is_none()
+            && let Some(image) = self.image_at(p, hidden)
+        {
+            self.viewer = Some(image);
+            self.selection = HashSet::from([image.0]);
         } else if response.double_clicked()
             && let Some(p) = pointer
         {
-            match self.card_at(p, hidden).map(|c| c.id) {
-                Some(id) => self.editing = Some((id, true)),
+            let on_photo = |c: &Card| {
+                matches!(c.content, Content::Image(_))
+                    && photo_rect(c).contains(self.view.to_world(p))
+            };
+            match self.card_at(p, hidden).map(|c| (c.id, on_photo(c))) {
+                Some((id, true)) => self.viewer = Some((id, None)),
+                Some((id, false)) => self.editing = Some((id, true)),
                 None => {
                     self.add_note(self.view.to_world(p));
                 }
@@ -1327,6 +1535,7 @@ impl App {
                 Drag::None if self.tool == Tool::Text => CursorIcon::Text,
                 Drag::None if self.pin_at(p, hidden).is_some() => CursorIcon::Crosshair,
                 Drag::None if on_handle => CursorIcon::ResizeNwSe,
+                Drag::None if self.image_at(p, hidden).is_some() => CursorIcon::ZoomIn,
                 Drag::None if self.card_at(p, hidden).is_some() => CursorIcon::Default,
                 Drag::None => self.frame_at(p).map_or(CursorIcon::Default, resize_cursor),
             };
@@ -1431,7 +1640,7 @@ impl App {
         let text = card.text.clone();
         let height = ctx.fonts_mut(|f| f.layout(text, font, INK, width).size().y);
         // A little spare room, since wrapping can differ slightly between zoom levels.
-        let height = height + 2.0 * padding.y + 4.0;
+        let height = height + 2.0 * padding.y + 4.0 + thumbs_height(card);
         match card.content {
             Content::Note { .. } => card.size.y = card.size.y.max(height),
             Content::Text { .. } => card.size.y = height,
@@ -1501,18 +1710,8 @@ impl App {
                 Content::Text { .. } => {}
                 Content::Image(data) => {
                     surface::paint_photo_card(painter, rect, zoom, lifted);
-                    let mut area = card.rect().shrink(PHOTO_BORDER);
-                    area.max.y = card.rect().max.y - PHOTO_CAPTION;
-                    let area = self.view.rect(area);
-                    let texture = self.textures.entry(card.id).or_insert_with(|| {
-                        let options = egui::TextureOptions::LINEAR
-                            .with_mipmap_mode(Some(egui::TextureFilter::Linear));
-                        let img = photo::decode(data).ok()?;
-                        Some(
-                            ui.ctx()
-                                .load_texture(format!("card-{}", card.id), img, options),
-                        )
-                    });
+                    let area = self.view.rect(photo_rect(card));
+                    let texture = self.textures.get(ui.ctx(), data);
                     match texture {
                         Some(texture) => {
                             let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
@@ -1532,6 +1731,20 @@ impl App {
                             );
                         }
                     }
+                }
+            }
+            for (thumb, data) in thumbs(card).into_iter().zip(&card.attachments) {
+                let area = self.view.rect(thumb);
+                let backing = area.expand(2.0 * zoom);
+                let shadow = backing.translate(vec2(1.0, 2.0) * zoom);
+                painter.rect_filled(shadow, 2.0 * zoom, Color32::from_black_alpha(70));
+                painter.rect_filled(backing, 1.5 * zoom, Color32::WHITE);
+                if let Some(texture) = self.textures.get(ui.ctx(), data) {
+                    // Crop to a square around the middle.
+                    let size = texture.resolution_vec2();
+                    let part = Vec2::splat(size.min_elem()) / size;
+                    let uv = Rect::from_center_size(pos2(0.5, 0.5), part);
+                    painter.image(texture.id(), area, uv, Color32::WHITE);
                 }
             }
             // Text too small to read is slow to draw and only adds noise.
@@ -1756,10 +1969,64 @@ fn text_color(card: &Card) -> Color32 {
     }
 }
 
+/// The picture itself on a photo card.
+fn photo_rect(card: &Card) -> Rect {
+    let mut rect = card.rect().shrink(PHOTO_BORDER);
+    rect.max.y = card.rect().max.y - PHOTO_CAPTION;
+    rect
+}
+
+fn thumb_columns(card: &Card) -> usize {
+    let width = card.size.x - 2.0 * NOTE_PADDING.x;
+    ((width + THUMB_GAP) / (THUMB + THUMB_GAP)).floor().max(1.0) as usize
+}
+
+fn thumbs_height(card: &Card) -> f32 {
+    card.attachments.len().div_ceil(thumb_columns(card)) as f32 * (THUMB + THUMB_GAP)
+}
+
+/// Where a note's attached images are drawn: in rows along its bottom.
+fn thumbs(card: &Card) -> Vec<Rect> {
+    let columns = thumb_columns(card);
+    let left = card.rect().min.x + NOTE_PADDING.x;
+    let top = card.rect().max.y - 18.0 - thumbs_height(card) + THUMB_GAP;
+    (0..card.attachments.len())
+        .map(|i| {
+            let cell = vec2((i % columns) as f32, (i / columns) as f32);
+            let min = pos2(left, top) + cell * (THUMB + THUMB_GAP);
+            Rect::from_min_size(min, Vec2::splat(THUMB))
+        })
+        .collect()
+}
+
+/// Decoded images, one per image file in memory.
+#[derive(Default)]
+struct Textures(HashMap<usize, (Arc<Vec<u8>>, Option<TextureHandle>)>);
+
+impl Textures {
+    /// `None` if the image can't be read.
+    fn get(&mut self, ctx: &egui::Context, data: &Arc<Vec<u8>>) -> Option<TextureHandle> {
+        // The address is a safe key because holding on to the data keeps it from being reused.
+        let key = Arc::as_ptr(data) as usize;
+        let entry = self.0.entry(key).or_insert_with(|| {
+            let options =
+                egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+            let texture = photo::decode(data).ok();
+            let texture = texture.map(|img| ctx.load_texture(format!("image-{key}"), img, options));
+            (data.clone(), texture)
+        });
+        entry.1.clone()
+    }
+}
+
 fn text_rect(card: &Card) -> Rect {
     let rect = card.rect();
     match card.content {
-        Content::Note { .. } | Content::Text { .. } => rect.shrink2(padding(card)),
+        Content::Note { .. } | Content::Text { .. } => {
+            let mut rect = rect.shrink2(padding(card));
+            rect.max.y -= thumbs_height(card);
+            rect
+        }
         Content::Image(_) => Rect::from_min_max(
             pos2(
                 rect.left() + PHOTO_BORDER,

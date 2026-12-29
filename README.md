@@ -16,6 +16,9 @@ cargo run --release
 | New note | Double-click empty board, or `N` |
 | Edit a note or caption | Double-click it; `Esc` to finish |
 | Add images | Drop files, paste with Ctrl+V, or "Add images" |
+| Attach images to a note | Select the note, then drop, paste or "Attach image" |
+| Enlarge an image | Click a thumbnail, or double-click a photo |
+| Colour notes | "Note colour" in the toolbar; also sets the colour of new notes |
 | Tie a string | Drag from a card's pin to another card, or to empty board for a new note |
 | Make the strings swing | Click empty board near them, or move a card |
 | Add a branch | Select a card and press `B` |

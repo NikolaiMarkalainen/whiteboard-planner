@@ -10,16 +10,33 @@ use eframe::egui::{Color32, ColorImage, Pos2, Rect};
 use crate::board::{Board, Card, CardId, Content, Error};
 use crate::photo;
 
-const COLOR_NAMES: [&str; 5] = ["yellow", "pink", "blue", "green", "white"];
+const COLOR_NAMES: [&str; 10] = [
+    "yellow",
+    "pink",
+    "blue",
+    "green",
+    "white",
+    "orange",
+    "red",
+    "purple",
+    "turquoise",
+    "grey",
+];
 
 /// Creates `board.md` and an `images` folder inside `dir`. Returns the Markdown path.
 pub fn export(board: &Board, name: &str, dir: &Path) -> Result<PathBuf, Error> {
     std::fs::create_dir_all(dir)?;
     let mut images = vec![];
     for card in &board.cards {
-        if let Content::Image(data) = &card.content {
+        let photo = match &card.content {
+            Content::Image(data) => Some((String::new(), data)),
+            _ => None,
+        };
+        let attached = card.attachments.iter().enumerate();
+        let attached = attached.map(|(i, data)| (format!("-attachment-{}", i + 1), data));
+        for (suffix, data) in photo.into_iter().chain(attached) {
             let (extension, bytes) = photo::for_export(data);
-            let file = format!("images/card-{}.{extension}", card.id);
+            let file = format!("images/card-{}{suffix}.{extension}", card.id);
             std::fs::create_dir_all(dir.join("images"))?;
             std::fs::write(dir.join(&file), bytes)?;
             images.push((card.id, file));
@@ -170,7 +187,7 @@ fn markdown(board: &Board, name: &str, images: &[(CardId, String)]) -> String {
         if card.collapsed {
             out.push_str("- Branches are collapsed on the board\n");
         }
-        if let Some((_, file)) = images.iter().find(|(id, _)| *id == card.id) {
+        for (_, file) in images.iter().filter(|(id, _)| *id == card.id) {
             let _ = write!(out, "\n![Card #{}]({file})\n", card.id);
         }
         if !card.text.trim().is_empty() {
@@ -237,6 +254,7 @@ mod tests {
 
     fn note(id: CardId, text: &str) -> Card {
         Card {
+            attachments: vec![],
             id,
             pos: pos2(0.0, id as f32 * 100.0),
             size: vec2(200.0, 130.0),
@@ -252,12 +270,9 @@ mod tests {
         let mut photo = note(3, "Evidence");
         photo.content = Content::Image(Arc::new(png.clone()));
         let mut board = Board::default();
-        board.cards = vec![
-            note(2, "Child\n```\ncode"),
-            photo,
-            note(1, "Root"),
-            note(4, ""),
-        ];
+        let mut root = note(1, "Root");
+        root.attachments = vec![Arc::new(png.clone()); 2];
+        board.cards = vec![note(2, "Child\n```\ncode"), photo, root, note(4, "")];
         board.link(1, 2);
         board.link(2, 3);
         board.link(1, 3);
@@ -275,6 +290,12 @@ mod tests {
         assert!(text.contains("````text\nChild\n```\ncode\n````"), "{text}");
         assert!(text.contains("- Parents: #2, #1\n") && text.contains("- Type: blue note"));
         assert!(text.contains("![Card #3](images/card-3.png)"));
+        assert!(text.contains("![Card #1](images/card-1-attachment-2.png)"));
+        assert!(
+            dir.path()
+                .join("out/images/card-1-attachment-2.png")
+                .exists()
+        );
         assert_eq!(
             std::fs::read(dir.path().join("out/images/card-3.png")).unwrap(),
             png

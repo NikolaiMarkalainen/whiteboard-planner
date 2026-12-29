@@ -13,7 +13,8 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 /// Marks a SQLite file as one of ours ("WBPL").
 const APPLICATION_ID: i32 = 0x5742_504C;
 /// 1: cards and strings. 2: adds board colour and texture, ink, and text boxes.
-const FORMAT_VERSION: i32 = 2;
+/// 3: adds images attached to notes.
+const FORMAT_VERSION: i32 = 3;
 
 /// White border around a photo, and the strip under it for the caption.
 pub const PHOTO_BORDER: f32 = 8.0;
@@ -41,6 +42,8 @@ pub struct Card {
     pub text: String,
     pub collapsed: bool,
     pub content: Content,
+    /// Images clipped to a note, shown as thumbnails.
+    pub attachments: Vec<Arc<Vec<u8>>>,
 }
 
 impl Card {
@@ -327,6 +330,10 @@ impl Board {
                 text TEXT NOT NULL, collapsed INTEGER NOT NULL,
                 color INTEGER NOT NULL, image BLOB, font_size REAL
             );
+            CREATE TABLE attachments (
+                card INTEGER NOT NULL REFERENCES cards(id), position INTEGER NOT NULL,
+                image BLOB NOT NULL, PRIMARY KEY (card, position)
+            );
             CREATE TABLE board (
                 color INTEGER NOT NULL, material INTEGER NOT NULL,
                 x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL
@@ -363,6 +370,14 @@ impl Board {
                     font_size
                 ],
             )?;
+        }
+        for c in &self.cards {
+            for (position, image) in c.attachments.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO attachments VALUES (?1, ?2, ?3)",
+                    params![c.id, position as i64, image.as_slice()],
+                )?;
+            }
         }
         for l in &self.links {
             tx.execute("INSERT INTO links VALUES (?1, ?2)", params![l.from, l.to])?;
@@ -421,6 +436,7 @@ impl Board {
                 let image: Option<Vec<u8>> = r.get(8)?;
                 let font_size: Option<f32> = r.get(9)?;
                 Ok(Card {
+                    attachments: vec![],
                     id: r.get(0)?,
                     pos: pos2(r.get(1)?, r.get(2)?),
                     size: vec2(r.get(3)?, r.get(4)?),
@@ -451,6 +467,16 @@ impl Board {
             links,
             ..Self::default()
         };
+        if version >= 3 {
+            let mut query =
+                db.prepare("SELECT card, image FROM attachments ORDER BY card, position")?;
+            let mut rows = query.query([])?;
+            while let Some(r) = rows.next()? {
+                if let Some(card) = board.card_mut(r.get(0)?) {
+                    card.attachments.push(Arc::new(r.get(1)?));
+                }
+            }
+        }
         if version >= 2 {
             let (color, material, area): (u32, u8, Rect) =
                 db.query_row("SELECT color, material, x, y, w, h FROM board", [], |r| {
@@ -502,6 +528,7 @@ mod tests {
 
     fn note(id: CardId) -> Card {
         Card {
+            attachments: vec![],
             id,
             pos: pos2(id as f32 * 10.5, -3.25),
             size: vec2(200.0, 120.0),
@@ -529,6 +556,7 @@ mod tests {
         let mut b = board(&[(1, 2), (2, 3)]);
         b.cards[3].content = Content::Image(Arc::new(vec![1, 2, 3]));
         b.cards[0].collapsed = true;
+        b.cards[1].attachments = vec![Arc::new(vec![9]), Arc::new(vec![8, 7])];
         b.cards[2].content = Content::Text {
             color: Color32::from_rgb(1, 2, 3),
             size: 31.5,
@@ -549,12 +577,15 @@ mod tests {
     }
 
     #[test]
-    fn opens_version_1_files() {
+    fn opens_older_files() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("old.board");
         let b = board(&[(1, 2)]);
         b.save(&path).unwrap();
         let db = Connection::open(&path).unwrap();
+        db.execute_batch("DROP TABLE attachments; PRAGMA user_version = 2;")
+            .unwrap();
+        assert_eq!(Board::load(&path).unwrap(), b);
         db.execute_batch(
             "DROP TABLE board; DROP TABLE ink; ALTER TABLE cards DROP COLUMN font_size;
              PRAGMA user_version = 1;",

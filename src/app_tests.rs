@@ -219,6 +219,38 @@ fn paste_images_and_text() {
 }
 
 #[test]
+fn images_attach_to_the_selected_note_and_open_large() {
+    let mut h = Harness::new();
+    let paste = || {
+        let img = egui::ColorImage::filled([40, 20], Color32::RED);
+        vec![Event::PasteImage(Arc::new(img))]
+    };
+    let id = h.note(pos2(400.0, 300.0), "Clue");
+    h.single_click(pos2(400.0, 300.0));
+    for _ in 0..4 {
+        h.frame(paste());
+    }
+    let card = h.app.board.card(id).unwrap().clone();
+    assert_eq!((h.app.board.cards.len(), card.attachments.len()), (1, 4));
+    let boxes = thumbs(&card);
+    assert!(boxes.iter().all(|r| card.rect().contains_rect(*r)));
+    assert!(boxes.iter().all(|r| r.min.y >= text_rect(&card).max.y));
+
+    let last = h.app.view.to_screen(boxes[3].center());
+    h.single_click(last);
+    assert_eq!(h.app.viewer, Some((id, Some(3))));
+    h.key(Key::ArrowRight, Modifiers::NONE);
+    assert_eq!(h.app.viewer, Some((id, Some(0))));
+    h.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(h.app.viewer, None);
+
+    // With nothing selected, images go on the board as before.
+    h.key(Key::Escape, Modifiers::NONE);
+    h.frame(paste());
+    assert_eq!(h.app.board.cards.len(), 2);
+}
+
+#[test]
 fn zoom_keeps_the_point_under_the_cursor() {
     let mut view = View {
         pan: vec2(30.0, -20.0),
@@ -351,6 +383,16 @@ fn write_sample_board() {
         h.app.board.link(from, to);
     }
     h.app.board.card_mut(c).unwrap().content = Content::Note { color: 2 };
+    h.app.board.card_mut(b).unwrap().content = Content::Note { color: 7 };
+    for tint in [
+        Color32::from_rgb(230, 120, 60),
+        Color32::from_rgb(60, 140, 120),
+    ] {
+        let img = egui::ColorImage::filled([60, 40], tint);
+        h.app
+            .attach(&h.ctx.clone(), b, photo::encode_png(&img).unwrap())
+            .unwrap();
+    }
     h.app.add_text(h.app.view.to_world(pos2(80.0, 90.0)));
     let text = h.app.board.cards.last_mut().unwrap();
     text.text = "Follow the string".into();
