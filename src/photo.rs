@@ -38,6 +38,22 @@ pub fn encode_png(img: &ColorImage) -> Result<Vec<u8>, Error> {
     Ok(out.into_inner())
 }
 
+/// The file extension and bytes to export. Formats other tools rarely read become PNG;
+/// anything else, readable or not, is passed through untouched.
+pub fn for_export(data: &[u8]) -> (&'static str, Vec<u8>) {
+    use image::ImageFormat::{Gif, Jpeg, Png, WebP};
+    match image::guess_format(data) {
+        Ok(Png) => ("png", data.to_vec()),
+        Ok(Jpeg) => ("jpg", data.to_vec()),
+        Ok(Gif) => ("gif", data.to_vec()),
+        Ok(WebP) => ("webp", data.to_vec()),
+        _ => match decode(data).and_then(|img| encode_png(&img)) {
+            Ok(png) => ("png", png),
+            Err(_) => ("bin", data.to_vec()),
+        },
+    }
+}
+
 /// File managers put copied files on the clipboard as text. Returns the image
 /// paths if that is all the text contains.
 pub fn paths_in_text(text: &str) -> Option<Vec<PathBuf>> {

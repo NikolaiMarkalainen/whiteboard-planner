@@ -25,3 +25,13 @@ cargo run --release
 | Undo / redo | Ctrl+Z / Ctrl+Shift+Z |
 
 Boards are saved as single `.board` files (SQLite) with the original images inside.
+
+## Reading a board with Claude
+
+**Export** in the toolbar writes a folder with `board.md` (an outline of the branches,
+then every card with its text, position and connections) and the images as normal files.
+The same works from a terminal, without opening a window:
+
+```bash
+cargo run -- export case.board case-export
+```

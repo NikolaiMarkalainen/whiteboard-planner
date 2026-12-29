@@ -1,0 +1,26 @@
+# Whiteboard Planner
+
+Native Rust pinboard app (egui/eframe). Controls are listed in README.md.
+
+## Reading a user's board
+
+`.board` files are SQLite and can't be read as text. Export one, then read `board.md`
+and any images it links to:
+
+```bash
+cargo run -- export <file.board> <output folder>
+```
+
+## Code
+
+- `src/board.rs`: cards, strings, and the file format. Bump `FORMAT_VERSION` when the
+  tables change, and keep older files loading.
+- `src/app.rs`: toolbar, canvas, mouse and keyboard. Undo compares board snapshots, so
+  changing `self.board` is enough to get an undo step.
+- `src/physics.rs`: how strings swing. Visual only; never saved or undone.
+- `src/export.rs`: Markdown export.
+- `src/photo.rs`: image decoding, clipboard images, copied file paths.
+- `src/app_tests.rs`: drives the real UI with simulated input, without a window.
+
+Run `cargo test` before committing. egui's API changes between releases, so check the
+version in `Cargo.lock` rather than relying on memory.

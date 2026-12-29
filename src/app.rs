@@ -12,6 +12,7 @@ use eframe::egui::{
 };
 
 use crate::board::{Board, Card, CardId, Content, Error, Link, PHOTO_BORDER, PHOTO_CAPTION};
+use crate::export;
 use crate::photo;
 use crate::physics::{Key as RopeKey, Physics};
 
@@ -80,6 +81,7 @@ enum Picked {
     Open(PathBuf),
     Save(PathBuf),
     Images(Vec<PathBuf>),
+    Export(PathBuf),
 }
 
 pub struct App {
@@ -253,8 +255,29 @@ impl App {
             Some(Picked::Open(path)) => self.open(path),
             Some(Picked::Save(path)) => self.save_to(ctx, path),
             Some(Picked::Images(paths)) => self.add_files(&paths, self.center()),
+            Some(Picked::Export(folder)) => self.export_into(&folder),
             None => self.after_save = None,
         }
+    }
+
+    fn name(&self) -> String {
+        let name = self.path.as_deref().and_then(Path::file_stem);
+        name.map_or("Untitled".into(), |n| n.to_string_lossy().into_owned())
+    }
+
+    fn export(&mut self, ctx: &egui::Context) {
+        let dialog = file_dialog().set_title("Choose where to put the exported folder");
+        self.pick(ctx, async move {
+            Some(Picked::Export(dialog.pick_folder().await?.path().to_owned()))
+        });
+    }
+
+    fn export_into(&mut self, folder: &Path) {
+        let dir = folder.join(format!("{}-export", self.name()));
+        self.status = match export::export(&self.board, &self.name(), &dir) {
+            Ok(path) => format!("Exported {}", path.display()),
+            Err(e) => format!("Couldn't export to {}: {e}", dir.display()),
+        };
     }
 
     /// Does something that discards the board, asking first if it has unsaved changes.
@@ -445,8 +468,7 @@ impl App {
         if self.editing.is_none() && !ctx.input(|i| i.pointer.any_down()) {
             self.commit();
         }
-        let name = self.path.as_deref().and_then(Path::file_stem);
-        let name = name.map_or("Untitled".into(), |n| n.to_string_lossy());
+        let name = self.name();
         let mark = if self.dirty() { "*" } else { "" };
         let title = format!("{name}{mark} - Whiteboard Planner");
         if title != self.title {
@@ -548,6 +570,10 @@ impl App {
         }
         if ui.button("Save as").on_hover_text("Ctrl+Shift+S").clicked() {
             self.save_as(&ctx);
+        }
+        let hint = "Markdown and image files that Claude can read";
+        if ui.button("Export").on_hover_text(hint).clicked() {
+            self.export(&ctx);
         }
         ui.separator();
         if ui.button("Add note").on_hover_text("N, or double-click the board").clicked() {

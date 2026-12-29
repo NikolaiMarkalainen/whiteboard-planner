@@ -2,12 +2,17 @@
 
 mod app;
 mod board;
+mod export;
 mod photo;
 mod physics;
 
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a| a == "export") {
+        std::process::exit(export_command(&args[1..]));
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
@@ -20,10 +25,32 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             cc.egui_ctx.set_theme(egui::Theme::Dark);
             let mut app = app::App::default();
-            if let Some(path) = std::env::args_os().nth(1) {
+            if let Some(path) = args.into_iter().next() {
                 app.open(path.into());
             }
             Ok(Box::new(app))
         }),
     )
+}
+
+/// `whiteboard-planner export case.board out-folder`: works without opening a window.
+fn export_command(args: &[std::ffi::OsString]) -> i32 {
+    let [file, dir] = args else {
+        eprintln!("Usage: whiteboard-planner export <file.board> <output folder>");
+        return 2;
+    };
+    let file = std::path::Path::new(file);
+    let name = file.file_stem().unwrap_or_default().to_string_lossy();
+    let result = board::Board::load(file)
+        .and_then(|board| export::export(&board, &name, std::path::Path::new(dir)));
+    match result {
+        Ok(path) => {
+            println!("{}", path.display());
+            0
+        }
+        Err(e) => {
+            eprintln!("Couldn't export {}: {e}", file.display());
+            1
+        }
+    }
 }
