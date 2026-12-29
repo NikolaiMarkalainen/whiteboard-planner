@@ -1334,6 +1334,7 @@ impl App {
         Light {
             lamp: self.board.lamp.map(|l| self.view.to_screen(l.pos)),
             shadows: self.board.lamp.map_or(1.0, |l| l.shadows),
+            longest: 46.0 * self.view.zoom,
         }
     }
 
@@ -1897,7 +1898,7 @@ impl App {
         }
         if let Some(Lamp { pos, color, .. }) = self.board.lamp {
             let pos = self.view.to_screen(pos);
-            surface::paint_lamplight(painter, self.canvas, pos, zoom, color);
+            surface::paint_lamplight(painter, self.canvas, pos, zoom, color, area);
             surface::paint_lamp(painter, pos, area, zoom, color);
         }
 

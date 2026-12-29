@@ -26,14 +26,18 @@ pub struct Light {
     pub lamp: Option<Pos2>,
     /// Length of lamp shadows; 1 is normal.
     pub shadows: f32,
+    /// Shadows are never cast further than this many points, or far ones look detached.
+    pub longest: f32,
 }
 
 impl Light {
     /// Where the shadow of a point falls, relative to it. Lamp shadows point away from
     /// the lamp and grow with distance; `height` is how far off the board the point is.
     fn cast(self, p: Pos2, height: f32, daylight: Vec2) -> Vec2 {
-        self.lamp
-            .map_or(daylight, |lamp| (p - lamp) * height * self.shadows)
+        self.lamp.map_or(daylight, |lamp| {
+            let away = p - lamp;
+            away * (height * self.shadows).min(self.longest / away.length().max(1.0))
+        })
     }
 
     /// Direction towards the light.
@@ -574,7 +578,8 @@ fn paint_shadow(painter: &Painter, rect: Rect, zoom: f32, lifted: bool, light: L
         None => rect.translate(vec2(drop * 0.7, drop) * zoom),
         // Projected from the lamp, so it spreads out and softens with distance.
         Some(lamp) => {
-            let height = height * light.shadows;
+            let distance = rect.center().distance(lamp).max(1.0);
+            let height = (height * light.shadows).min(light.longest / distance);
             blur *= 0.7 + (rect.center().distance(lamp) / zoom / 900.0).min(1.6);
             Rect::from_min_max(
                 rect.min + (rect.min - lamp) * height,
@@ -592,20 +597,33 @@ fn paint_shadow(painter: &Painter, rect: Rect, zoom: f32, lifted: bool, light: L
 }
 
 /// Lamplight over everything on the board: a pool of colour that fades into the dark.
-pub fn paint_lamplight(painter: &Painter, view: Rect, lamp: Pos2, zoom: f32, light: Color32) {
+pub fn paint_lamplight(
+    painter: &Painter,
+    view: Rect,
+    lamp: Pos2,
+    zoom: f32,
+    light: Color32,
+    area: Rect,
+) {
     const SPOKES: u32 = 64;
     let hsv = Hsv::from(light);
     let (power, vivid) = (hsv.v, hsv.s);
+    let farthest = corners(area)
+        .iter()
+        .map(|c| c.distance(lamp))
+        .fold(0.0, f32::max);
+    let board = farthest / zoom;
     let bulb = Hsv { v: 1.0, ..hsv }
         .color()
         .to_array()
         .map(|c| c as f32 / 255.0);
-    let reach = 500.0 + 600.0 * power;
+    // Far enough to keep the other end of the board readable.
+    let reach = (500.0 + 600.0 * power).max(board * (0.8 + 0.4 * power));
     let steps = 24;
     let color = |t: f32| {
         // A dim lamp leaves even the middle of its pool in half-darkness.
         let gloom = (1.0 - power) * 0.45;
-        let dark = gloom + t * t * (3.0 - 2.0 * t) * (0.68 - gloom);
+        let dark = gloom + t * t * (3.0 - 2.0 * t) * (0.58 - gloom);
         // Strong colours wash further over the board than white light does.
         let wash = (1.0 - t).powf(3.0 - 1.6 * vivid) * (0.10 + 0.28 * vivid) * power;
         let alpha = wash + dark * (1.0 - wash);
@@ -743,10 +761,8 @@ pub fn paint_pin(painter: &Painter, center: Pos2, r: f32, light: Light) {
     let shadow = light.cast(center, 0.035, vec2(0.45, 0.7) * r);
     if light.lamp.is_some() {
         // The stalk stretches the shadow out from under the head.
-        for i in 0..6 {
-            let p = center + shadow * (i as f32 / 5.0);
-            painter.circle_filled(p, r * 0.8, Color32::from_black_alpha(28));
-        }
+        let stalk = Stroke::new(r * 0.7, Color32::from_black_alpha(70));
+        painter.line_segment([center, center + shadow], stalk);
     }
     let towards = light.from(center);
     for (size, alpha) in [(1.25, 35), (1.0, 60), (0.75, 60)] {
