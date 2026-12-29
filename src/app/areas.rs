@@ -3,14 +3,13 @@
 use super::*;
 
 pub(super) const HEADER: f32 = 40.0;
-pub(super) const TITLE_FONT: f32 = 20.0;
+pub(super) const TITLE_FONT: f32 = 17.0;
 const EDGE: f32 = 9.0;
-const TAPE: Color32 = Color32::from_rgb(240, 228, 190);
 
 /// The strip that an area is picked up by, and the title written on it.
 pub(super) fn title_rect(card: &Card) -> Rect {
-    let left_top = card.pos + vec2(26.0, 9.0);
-    let width = (card.size.x - 52.0).max(40.0);
+    let left_top = card.pos + vec2(16.0, 9.0);
+    let width = (card.size.x - 32.0).max(40.0);
     Rect::from_min_size(left_top, vec2(width, HEADER - 14.0))
 }
 
@@ -69,13 +68,13 @@ impl App {
     pub(super) fn paint_area(&self, painter: &egui::Painter, card: &Card, color: Color32) {
         let zoom = self.view.zoom;
         let rect = self.view.rect(card.rect());
-        let radius = 12.0 * zoom;
+        let radius = 3.0 * zoom;
         let dark = readable_on(self.board.color) == CHALK;
         let pale = color.lerp_to_gamma(Color32::WHITE, 0.4);
-        let tint = pale.gamma_multiply(if dark { 0.2 } else { 0.34 });
+        let tint = pale.gamma_multiply(if dark { 0.12 } else { 0.24 });
         painter.rect_filled(rect, radius, tint);
         let line = Stroke::new(
-            (3.0 * zoom).max(1.0),
+            (1.6 * zoom).max(1.0),
             color.lerp_to_gamma(Color32::BLACK, 0.12),
         );
         let shade = Stroke::new(line.width, Color32::from_black_alpha(60));
@@ -83,7 +82,6 @@ impl App {
         painter.rect_stroke(below, radius, shade, StrokeKind::Inside);
         painter.rect_stroke(rect, radius, line, StrokeKind::Inside);
 
-        // The title is on a strip of masking tape with torn ends.
         let title = self.view.rect(title_rect(card));
         let editing = self.editing.is_some_and(|(id, _)| id == card.id);
         let text = match card.text.trim() {
@@ -92,17 +90,18 @@ impl App {
             text => text,
         };
         let font = FontId::proportional(TITLE_FONT * zoom);
-        let galley = painter.layout_no_wrap(text.to_owned(), font, INK);
-        let least = if editing { 150.0 * zoom } else { 0.0 };
-        let width = galley.size().x.max(least).min(title.width());
-        let tape = Rect::from_min_size(title.min, vec2(width, title.height()));
-        let tape = tape.expand2(vec2(13.0, 1.0) * zoom);
-        surface::paint_tape(painter, tape, zoom, TAPE);
+        let ink = readable_on(self.board.color);
+        let galley = painter.layout_no_wrap(text.to_owned(), font, ink);
+        if editing {
+            // Paper to type on, whatever the board looks like.
+            let paper = title.expand2(vec2(8.0, 1.0) * zoom);
+            painter.rect_filled(paper, 2.0 * zoom, CHALK);
+        }
         if !editing && TITLE_FONT * zoom > 3.0 {
             let clip = title.expand2(vec2(4.0, 6.0) * zoom);
             let at = pos2(title.min.x, title.center().y - galley.size().y / 2.0);
             let painter = painter.with_clip_rect(clip.intersect(painter.clip_rect()));
-            painter.galley(at, galley, INK);
+            painter.galley(at, galley, ink);
         }
     }
 

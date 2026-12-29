@@ -21,8 +21,8 @@ use eframe::egui::{
 };
 
 use crate::board::{
-    Board, Card, CardId, Content, Duck, Error, Ink, Lamp, Link, Material, NOTE_COLORS,
-    PHOTO_BORDER, PHOTO_CAPTION, Symbol, distance_to_segment,
+    Board, CORK, Card, CardId, Content, Duck, Error, Ink, Lamp, Link, Material, NOTE_COLORS,
+    PHOTO_BORDER, PHOTO_CAPTION, SLATE, Symbol, distance_to_segment,
 };
 use crate::color_wheel::{self, CHALK, INK, menu, readable_on};
 use crate::duck::{self, Pose};
@@ -44,7 +44,7 @@ const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.05..=5.0;
 const UNDO_LIMIT: usize = 200;
 
 /// The badge on a folded branch.
-const FOLDED: Color32 = Color32::from_rgb(190, 24, 32);
+const FOLDED: Color32 = Color32::from_rgb(142, 30, 36);
 const SELECTED: Color32 = Color32::from_rgb(40, 120, 240);
 /// Thumbnails of images attached to a note.
 const THUMB: f32 = 46.0;
@@ -79,9 +79,10 @@ const PEN_COLORS: [Color32; 10] = [
     Color32::from_rgb(230, 90, 150),
     Color32::from_rgb(120, 124, 130),
 ];
-const BOARDS: [(&str, Color32, Material); 6] = [
-    ("Cork", Color32::from_rgb(186, 140, 94), Material::Cork),
-    ("Dark cork", Color32::from_rgb(112, 76, 48), Material::Cork),
+const BOARDS: [(&str, Color32, Material); 7] = [
+    ("Slate", SLATE, Material::Felt),
+    ("Cork", CORK, Material::Cork),
+    ("Dark cork", Color32::from_rgb(98, 76, 58), Material::Cork),
     (
         "Whiteboard",
         Color32::from_rgb(251, 250, 246),
@@ -1549,7 +1550,7 @@ impl App {
     }
 
     fn pin_radius(&self) -> f32 {
-        (6.0 * self.view.zoom).clamp(3.0, 14.0)
+        (4.2 * self.view.zoom).clamp(2.5, 10.0)
     }
 
     fn canvas(&mut self, ui: &mut Ui) {
@@ -2756,7 +2757,7 @@ fn font_size(card: &Card) -> f32 {
 fn text_color(card: &Card) -> Color32 {
     match card.content {
         Content::Text { color, .. } => color,
-        Content::Note { color } => readable_on(color),
+
         _ => INK,
     }
 }

@@ -16,10 +16,10 @@ use crate::duck::{EXTENT, Vec3};
 const SIDE: usize = 512;
 const TILE: f32 = 420.0;
 const RESIDUE_TILE: f32 = 1150.0;
-/// Width of the wooden frame in board units.
-pub const FRAME: f32 = 22.0;
-/// Height of the glued strip of a sticky note in board units.
-const NOTE_STRIP: f32 = 24.0;
+/// Width of the frame in board units.
+pub const FRAME: f32 = 12.0;
+/// Height of the coloured band of a note in board units.
+const NOTE_BAND: f32 = 5.0;
 
 /// What lights the board: a lamp at a screen position, or plain daylight from the
 /// top left.
@@ -186,7 +186,7 @@ impl Surface {
     }
 }
 
-/// A sticky note: glued along the top, with the bottom corners curling off the board.
+/// Off-white paper with a hint of a note's colour, which itself is only a band on top.
 pub fn paint_note(
     painter: &Painter,
     rect: Rect,
@@ -195,100 +195,13 @@ pub fn paint_note(
     lifted: bool,
     light: Light,
 ) {
-    paint_shadow(
-        painter,
-        rect.with_max_y(rect.max.y - 6.0 * zoom),
-        zoom,
-        lifted,
-        light,
-    );
-    // The shadow deepens under the curl, mostly at the right.
-    let size = |v: f32| (v * zoom).clamp(1.0, 100.0);
-    let under = Rect::from_min_max(
-        pos2(rect.min.x + 10.0 * zoom, rect.max.y - 30.0 * zoom),
-        pos2(rect.max.x - 5.0 * zoom, rect.max.y - 3.0 * zoom),
-    );
-    let offset = light.cast(under.center(), 0.035, vec2(3.0, 6.0) * zoom);
-    let shadow = egui::Shadow {
-        offset: [0, 0],
-        blur: size(9.0) as u8,
-        spread: 0,
-        color: Color32::from_black_alpha(80),
-    };
-    let under = under.translate(offset);
-    painter.add(shadow.as_shape(under, 0.0));
-
-    let shade = |amount: f32| match amount > 0.0 {
-        true => color.lerp_to_gamma(Color32::WHITE, amount),
-        false => color.lerp_to_gamma(Color32::BLACK, -amount),
-    };
-    let strip = (NOTE_STRIP * zoom / rect.height()).min(0.5);
-    // Height down the note, and how light it is there: a darker glue strip, flat
-    // paper, then a bend that turns the bottom edge towards the light.
-    let rows = [
-        (0.0, -0.05),
-        (strip, -0.05),
-        (strip, 0.10),
-        (0.70, 0.0),
-        (0.88, -0.035),
-        (1.0, 0.20),
-    ];
-    const COLUMNS: u32 = 20;
-    let mut mesh = Mesh::default();
-    let mut bottom = vec![];
-    for (down, light) in rows {
-        for column in 0..=COLUMNS {
-            let t = column as f32 / COLUMNS as f32;
-            let curl = 7.0 * t.powi(4) + 3.0 * (1.0 - t).powi(4);
-            let y = rect.min.y + rect.height() * down - curl * zoom * down.powi(6);
-            let p = pos2(rect.min.x + rect.width() * t, y);
-            // The bend fades out towards the middle, where the paper lies flatter.
-            let bend = if down > 0.7 {
-                0.4 + 0.6 * (2.0 * t - 1.0).abs()
-            } else {
-                1.0
-            };
-            mesh.colored_vertex(p, shade(light * bend));
-            if down == 1.0 {
-                bottom.push(p);
-            }
-        }
-    }
-    for row in 0..rows.len() as u32 - 1 {
-        for column in 0..COLUMNS {
-            let i = row * (COLUMNS + 1) + column;
-            mesh.add_triangle(i, i + 1, i + COLUMNS + 1);
-            mesh.add_triangle(i + 1, i + COLUMNS + 1, i + COLUMNS + 2);
-        }
-    }
-    painter.add(Shape::mesh(mesh));
-    // Smooths the curved edge, which plain triangles would leave jagged.
-    painter.line(bottom, Stroke::new(1.0, shade(0.12)));
-}
-
-/// A strip of masking tape with torn ends.
-pub fn paint_tape(painter: &Painter, rect: Rect, zoom: f32, color: Color32) {
-    const TEETH: usize = 7;
-    // Uneven, but the same every time.
-    let tear = |i: usize| ((i * i * 31 + i * 7) % 17) as f32 / 16.0 * 5.0 * zoom;
-    let row = |i: usize| rect.min.y + rect.height() * i as f32 / TEETH as f32;
-    let strip = |by: Vec2, colors: [Color32; 2]| {
-        let mut mesh = Mesh::default();
-        for i in 0..=TEETH {
-            let color = colors[0].lerp_to_gamma(colors[1], i as f32 / TEETH as f32);
-            mesh.colored_vertex(pos2(rect.min.x + tear(i + 1), row(i)) + by, color);
-            mesh.colored_vertex(pos2(rect.max.x + tear(i + 9), row(i)) + by, color);
-        }
-        for i in 0..TEETH as u32 {
-            mesh.add_triangle(2 * i, 2 * i + 1, 2 * i + 2);
-            mesh.add_triangle(2 * i + 1, 2 * i + 2, 2 * i + 3);
-        }
-        Shape::mesh(mesh)
-    };
-    let shade = Color32::from_black_alpha(55);
-    painter.add(strip(vec2(1.0, 2.0) * zoom, [shade; 2]));
-    let light = color.lerp_to_gamma(Color32::WHITE, 0.25);
-    painter.add(strip(Vec2::ZERO, [light, color]));
+    paint_shadow(painter, rect, zoom, lifted, light);
+    let paper = Color32::from_rgb(248, 247, 244).lerp_to_gamma(color, 0.10);
+    painter.rect_filled(rect, 1.5 * zoom, paper);
+    let band = rect.with_max_y(rect.min.y + NOTE_BAND * zoom);
+    painter.rect_filled(band, 1.5 * zoom, color.lerp_to_gamma(Color32::BLACK, 0.12));
+    let edge = Stroke::new(1.0, Color32::from_black_alpha(26));
+    painter.rect_stroke(rect, 1.5 * zoom, edge, egui::StrokeKind::Inside);
 }
 
 /// The white card around a photo.
@@ -481,7 +394,7 @@ pub fn paint_tray(
 fn frame_color(material: Material) -> Color32 {
     match material {
         Material::Smooth => Color32::from_rgb(158, 163, 169),
-        _ => Color32::from_rgb(104, 66, 38),
+        _ => Color32::from_rgb(48, 49, 52),
     }
 }
 
@@ -505,7 +418,7 @@ impl Surface {
                         (i / SIDE) as f32 / SIDE as f32,
                     );
                     let v = shade * (0.94 + 0.12 * noise(x, y, 3, 3));
-                    Color32::from_rgb((122.0 * v) as u8, (114.0 * v) as u8, (104.0 * v) as u8)
+                    Color32::from_rgb((66.0 * v) as u8, (67.0 * v) as u8, (70.0 * v) as u8)
                 });
             load(
                 painter.ctx(),
@@ -598,7 +511,7 @@ fn paint_shadow(painter: &Painter, rect: Rect, zoom: f32, lifted: bool, light: L
     let (drop, blur, alpha, height) = if lifted {
         (13.0, 24.0, 95, 0.075)
     } else {
-        (4.0, 10.0, 120, 0.028)
+        (3.0, 9.0, 90, 0.028)
     };
     let mut blur = blur * zoom;
     let shadow = match light.lamp {
@@ -1016,8 +929,8 @@ pub fn paint_pin(painter: &Painter, center: Pos2, r: f32, light: Light) {
     }
     // Discs shrinking towards the light make it look like a ball.
     let (dark, bright) = (
-        Color32::from_rgb(120, 10, 18),
-        Color32::from_rgb(245, 72, 70),
+        Color32::from_rgb(38, 40, 44),
+        Color32::from_rgb(128, 132, 138),
     );
     for i in 0..8 {
         let t = i as f32 / 7.0;
@@ -1030,8 +943,8 @@ pub fn paint_pin(painter: &Painter, center: Pos2, r: f32, light: Light) {
     }
     painter.circle_filled(
         center + towards * 0.56 * r,
-        r * 0.17,
-        Color32::from_white_alpha(220),
+        r * 0.13,
+        Color32::from_white_alpha(120),
     );
 }
 
@@ -1116,13 +1029,13 @@ fn shades(material: Material) -> Vec<f32> {
             let height = each(&|x, y| {
                 let (edge, grain) = granule(x, y, 64);
                 let (small_edge, small) = granule(x, y, 150);
-                let fleck = if grain > 0.94 { -0.3 } else { 0.0 };
-                let body = (grain - 0.5) * 0.17 + (small - 0.5) * 0.12 + fleck;
+                let fleck = if grain > 0.94 { -0.22 } else { 0.0 };
+                let body = (grain - 0.5) * 0.15 + (small - 0.5) * 0.11 + fleck;
                 body + edge.min(0.25) * 0.24
                     + small_edge.min(0.2) * 0.2
                     + (noise(x, y, 5, 3) - 0.5) * 0.12
             });
-            emboss(&height, 0.9, 0.9)
+            emboss(&height, 0.92, 0.75)
         }
         Material::Felt => {
             let height = each(&|x, y| {

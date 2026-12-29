@@ -1,7 +1,7 @@
 # Whiteboard Planner
 
 A native desktop pinboard for planning projects: notes and photos on an endless
-corkboard, tied together with string. Written in Rust with [egui](https://github.com/emilk/egui).
+board, tied together with string. Written in Rust with [egui](https://github.com/emilk/egui).
 
 ```bash
 cargo run --release

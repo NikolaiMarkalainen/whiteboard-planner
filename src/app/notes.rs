@@ -12,8 +12,8 @@ use crate::planning::{self, Status};
 const FOOTER_ROW: f32 = 16.0;
 const FOOTER_FONT: f32 = 11.5;
 const TARGET_ROW: f32 = 21.0;
-const LATE: Color32 = Color32::from_rgb(206, 32, 36);
-const TODAY: Color32 = Color32::from_rgb(214, 106, 10);
+const LATE: Color32 = Color32::from_rgb(158, 34, 36);
+const TODAY: Color32 = Color32::from_rgb(160, 94, 32);
 
 /// Something on a note that reacts to a click.
 #[derive(Clone, Debug, PartialEq)]
@@ -95,11 +95,7 @@ pub(super) fn text_job(card: &Card, zoom: f32, width: f32) -> LayoutJob {
         }
         let mut from = 0;
         for address in links::find(rest) {
-            let link = Color32::from_rgb(20, 70, 170);
-            let color = match readable_on(card_color(card)) == INK {
-                true => link,
-                false => Color32::from_rgb(150, 200, 255),
-            };
+            let color = Color32::from_rgb(20, 70, 170);
             let link = TextFormat {
                 color,
                 underline: Stroke::new(zoom.max(0.7), color),
@@ -122,13 +118,6 @@ pub(super) fn text_job(card: &Card, zoom: f32, width: f32) -> LayoutJob {
         job.append(&rest[from..], 0.0, format);
     }
     job
-}
-
-fn card_color(card: &Card) -> Color32 {
-    match card.content {
-        Content::Note { color } => color,
-        _ => Color32::WHITE,
-    }
 }
 
 /// Where the tick boxes are in laid out text: line, box and whether it is ticked.
@@ -163,7 +152,7 @@ fn paint_tick(painter: &Painter, r: Rect, done: bool, color: Color32) {
         false => color.gamma_multiply(0.75),
     };
     let edge = Stroke::new((size * 0.1).max(0.8), edge);
-    painter.rect(r, size * 0.2, fill, edge, StrokeKind::Inside);
+    painter.rect(r, size * 0.1, fill, edge, StrokeKind::Inside);
     if done {
         let points = [vec2(0.22, 0.52), vec2(0.42, 0.73), vec2(0.79, 0.27)];
         let points = points.map(|p| r.min + p * size).to_vec();
@@ -191,17 +180,13 @@ impl App {
         let readable = FOOTER_FONT * zoom > 3.0;
         for (rect, target) in target_rects(card).into_iter().zip(&card.targets) {
             let rect = self.view.rect(rect);
-            let paper = Color32::from_white_alpha(130);
+            let paper = Color32::from_black_alpha(10);
             let edge = Stroke::new(zoom.clamp(0.5, 1.5), Color32::from_black_alpha(45));
-            painter.rect(rect, 4.0 * zoom, paper, edge, StrokeKind::Inside);
+            painter.rect(rect, 2.0 * zoom, paper, edge, StrokeKind::Inside);
             if !readable {
                 continue;
             }
-            let icon = if links::is_web(target) {
-                "🔗"
-            } else {
-                "📄"
-            };
+            let icon = if links::is_web(target) { "↗" } else { "≡" };
             let mut job = LayoutJob::simple_singleline(
                 format!("{icon} {}", links::name(target)),
                 FontId::proportional(12.5 * zoom),
@@ -273,20 +258,18 @@ impl App {
             if let Some(color) = urgent {
                 let pill = Rect::from_min_size(at, galley.size());
                 let pill = pill.expand2(vec2(7.0, 1.0) * zoom);
-                painter.rect_filled(pill, pill.height() / 2.0, color);
+                painter.rect_filled(pill, 2.0 * zoom, color);
             }
             painter.galley(at, galley, color);
         }
 
         if let (Some(status), Some(flag)) = (card.status, flag_rect(card)) {
             let flag = self.view.rect(flag);
-            let radius = 3.0 * zoom;
+            let radius = 1.5 * zoom;
             let shadow = flag.translate(vec2(1.0, 2.0) * zoom);
             painter.rect_filled(shadow, radius, Color32::from_black_alpha(70));
             painter.rect_filled(flag, radius, status.color());
-            let mut shine = flag;
-            shine.max.y = flag.min.y + flag.height() * 0.45;
-            painter.rect_filled(shine, radius, Color32::from_white_alpha(28));
+
             if readable {
                 let font = FontId::proportional(FOOTER_FONT * zoom);
                 let color = Color32::WHITE;
@@ -306,7 +289,7 @@ impl App {
         late && card.status != Some(Status::Done) && is_note(card)
     }
 
-    /// A red glow behind late notes.
+    /// A thin red edge around late notes.
     pub(super) fn paint_late(&self, painter: &Painter, card: &Card) {
         if !self.is_late(card) {
             return;
@@ -314,8 +297,8 @@ impl App {
         let zoom = self.view.zoom;
         let glow = egui::Shadow {
             offset: [0, 0],
-            blur: (22.0 * zoom).clamp(3.0, 100.0) as u8,
-            spread: (5.0 * zoom).clamp(1.0, 40.0) as u8,
+            blur: (5.0 * zoom).clamp(1.0, 30.0) as u8,
+            spread: (2.5 * zoom).clamp(1.0, 20.0) as u8,
             color: LATE.gamma_multiply(0.9),
         };
         painter.add(glow.as_shape(self.view.rect(card.rect()), 2.0));

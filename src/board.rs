@@ -30,6 +30,25 @@ pub const PHOTO_CAPTION: f32 = 32.0;
 /// The standard note colours. Files before version 4 refer to them by position, so only
 /// add to the end.
 pub const NOTE_COLORS: [Color32; 10] = [
+    Color32::from_rgb(236, 214, 142),
+    Color32::from_rgb(220, 178, 182),
+    Color32::from_rgb(164, 190, 208),
+    Color32::from_rgb(178, 196, 158),
+    Color32::from_rgb(242, 238, 227),
+    Color32::from_rgb(220, 182, 138),
+    Color32::from_rgb(204, 142, 128),
+    Color32::from_rgb(184, 172, 204),
+    Color32::from_rgb(154, 192, 186),
+    Color32::from_rgb(194, 198, 202),
+];
+
+/// The board you start with.
+pub const SLATE: Color32 = Color32::from_rgb(70, 76, 84);
+pub const CORK: Color32 = Color32::from_rgb(164, 134, 102);
+
+/// The standard colours used to be much brighter. Boards saved back then get the
+/// calmer ones; colours picked by hand are left alone.
+const BRIGHT_COLORS: [Color32; 10] = [
     Color32::from_rgb(255, 226, 92),
     Color32::from_rgb(255, 160, 188),
     Color32::from_rgb(132, 208, 250),
@@ -41,6 +60,55 @@ pub const NOTE_COLORS: [Color32; 10] = [
     Color32::from_rgb(120, 222, 208),
     Color32::from_rgb(206, 210, 216),
 ];
+const BRIGHT_CORK: Color32 = Color32::from_rgb(186, 140, 94);
+
+/// The same for stamps: before and after.
+const BRIGHT_INKS: [(Color32, Color32); 8] = [
+    (
+        Color32::from_rgb(196, 26, 36),
+        Color32::from_rgb(150, 30, 34),
+    ),
+    (
+        Color32::from_rgb(238, 126, 24),
+        Color32::from_rgb(176, 98, 34),
+    ),
+    (
+        Color32::from_rgb(250, 200, 40),
+        Color32::from_rgb(150, 118, 34),
+    ),
+    (
+        Color32::from_rgb(28, 132, 66),
+        Color32::from_rgb(44, 98, 62),
+    ),
+    (
+        Color32::from_rgb(20, 150, 150),
+        Color32::from_rgb(36, 108, 110),
+    ),
+    (
+        Color32::from_rgb(30, 84, 180),
+        Color32::from_rgb(38, 70, 126),
+    ),
+    (
+        Color32::from_rgb(120, 60, 180),
+        Color32::from_rgb(92, 62, 128),
+    ),
+    (
+        Color32::from_rgb(236, 72, 128),
+        Color32::from_rgb(150, 60, 90),
+    ),
+];
+
+fn calmer_ink(color: Color32) -> Color32 {
+    let found = BRIGHT_INKS.iter().find(|(bright, _)| *bright == color);
+    found.map_or(color, |(_, calm)| *calm)
+}
+
+fn calmer(color: Color32) -> Color32 {
+    match BRIGHT_COLORS.iter().position(|c| *c == color) {
+        Some(i) => NOTE_COLORS[i],
+        None => color,
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
@@ -328,8 +396,8 @@ impl Default for Board {
     fn default() -> Self {
         Self {
             area: Rect::from_center_size(Pos2::ZERO, vec2(1400.0, 800.0)),
-            color: Color32::from_rgb(186, 140, 94),
-            material: Material::Cork,
+            color: SLATE,
+            material: Material::Felt,
             cards: vec![],
             links: vec![],
             ink: vec![],
@@ -660,13 +728,13 @@ impl Board {
                     due: due.and_then(|d| d.parse().ok()),
                     content: match (image, font_size) {
                         _ if r.get(12)? => Content::Area {
-                            color: unpack(r.get(7)?),
+                            color: calmer(unpack(r.get(7)?)),
                         },
                         _ if stamp.is_some() => Content::Stamp {
                             symbol: stamp
                                 .and_then(|s| Symbol::ALL.get(s as usize).copied())
                                 .unwrap_or(Symbol::Words),
-                            color: unpack(r.get(7)?),
+                            color: calmer_ink(unpack(r.get(7)?)),
                             turn: r.get(14)?,
                         },
                         (Some(data), _) => Content::Image(Arc::new(data)),
@@ -675,7 +743,7 @@ impl Board {
                             size,
                         },
                         _ if version >= 4 => Content::Note {
-                            color: unpack(r.get(7)?),
+                            color: calmer(unpack(r.get(7)?)),
                         },
                         _ => {
                             let index = r.get::<_, u8>(7)? as usize;
@@ -763,7 +831,10 @@ impl Board {
                     Ok((r.get(0)?, r.get(1)?, area))
                 })?;
             board.area = area;
-            board.color = unpack(color);
+            board.color = match unpack(color) {
+                BRIGHT_CORK => CORK,
+                color => color,
+            };
             board.material = Material::ALL
                 .get(material as usize)
                 .copied()
@@ -939,6 +1010,29 @@ mod tests {
         // A quick swipe leaves no gaps.
         b.erase(pos2(-50.0, 0.0), pos2(150.0, 0.0), 9.0);
         assert_eq!(b.ink, [line(50.0)]);
+    }
+
+    #[test]
+    fn bright_standard_colours_become_calmer_but_picked_ones_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bright.board");
+        let picked = Color32::from_rgb(255, 0, 200);
+        let mut b = board(&[]);
+        b.color = BRIGHT_CORK;
+        b.cards[0].content = Content::Note {
+            color: BRIGHT_COLORS[6],
+        };
+        b.cards[1].content = Content::Note { color: picked };
+        b.save(&path).unwrap();
+        let b = Board::load(&path).unwrap();
+        assert_eq!(b.color, CORK);
+        assert_eq!(
+            b.cards[0].content,
+            Content::Note {
+                color: NOTE_COLORS[6]
+            }
+        );
+        assert_eq!(b.cards[1].content, Content::Note { color: picked });
     }
 
     #[test]

@@ -24,9 +24,9 @@ impl Status {
 
     pub fn color(self) -> Color32 {
         match self {
-            Self::Todo => Color32::from_rgb(92, 112, 140),
-            Self::Doing => Color32::from_rgb(246, 156, 40),
-            Self::Done => Color32::from_rgb(46, 146, 80),
+            Self::Todo => Color32::from_rgb(84, 96, 114),
+            Self::Doing => Color32::from_rgb(168, 112, 40),
+            Self::Done => Color32::from_rgb(66, 108, 78),
         }
     }
 

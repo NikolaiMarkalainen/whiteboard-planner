@@ -3,51 +3,47 @@
 use std::f32::consts::{PI, TAU};
 
 use eframe::egui::epaint::TextShape;
-use eframe::egui::{Mesh, Painter, emath::Rot2};
+use eframe::egui::{Painter, emath::Rot2};
 
 use super::*;
 use crate::board::Symbol;
 
-const RED: Color32 = Color32::from_rgb(196, 26, 36);
-const GREEN: Color32 = Color32::from_rgb(28, 132, 66);
-const BLUE: Color32 = Color32::from_rgb(30, 84, 180);
-const ORANGE: Color32 = Color32::from_rgb(238, 126, 24);
-const YELLOW: Color32 = Color32::from_rgb(250, 200, 40);
-const PINK: Color32 = Color32::from_rgb(236, 72, 128);
+const RED: Color32 = Color32::from_rgb(150, 30, 34);
+const GREEN: Color32 = Color32::from_rgb(44, 98, 62);
+const BLUE: Color32 = Color32::from_rgb(38, 70, 126);
+const ORANGE: Color32 = Color32::from_rgb(176, 98, 34);
+const YELLOW: Color32 = Color32::from_rgb(150, 118, 34);
+const PINK: Color32 = Color32::from_rgb(150, 60, 90);
 pub(super) const COLORS: [Color32; 10] = [
     RED,
     ORANGE,
     YELLOW,
     GREEN,
-    Color32::from_rgb(20, 150, 150),
+    Color32::from_rgb(36, 108, 110),
     BLUE,
-    Color32::from_rgb(120, 60, 180),
+    Color32::from_rgb(92, 62, 128),
     PINK,
     Color32::from_rgb(110, 70, 40),
     INK,
 ];
-const WORDS: [(&str, Color32); 8] = [
-    ("SOLVED", GREEN),
-    ("TOP SECRET", RED),
-    ("URGENT", RED),
+const WORDS: [(&str, Color32); 6] = [
     ("APPROVED", GREEN),
     ("REJECTED", RED),
-    ("SUSPECT", INK),
-    ("IDEA", BLUE),
+    ("SOLVED", GREEN),
+    ("URGENT", RED),
     ("ON HOLD", ORANGE),
+    ("CONFIDENTIAL", INK),
 ];
-const STICKERS: [(Symbol, Color32); 7] = [
+const STICKERS: [(Symbol, Color32); 5] = [
     (Symbol::Arrow, RED),
     (Symbol::Question, BLUE),
     (Symbol::Exclamation, ORANGE),
     (Symbol::Check, GREEN),
     (Symbol::Cross, RED),
-    (Symbol::Star, YELLOW),
-    (Symbol::Heart, PINK),
 ];
 /// Height of a stamp with words, and its font as a part of that.
-const STAMP: f32 = 58.0;
-pub(super) const FONT: f32 = 0.58;
+const STAMP: f32 = 38.0;
+pub(super) const FONT: f32 = 0.46;
 
 /// What a click with the stamp tool puts on the board.
 #[derive(Clone)]
@@ -72,8 +68,8 @@ impl Default for Loaded {
 struct Drawing {
     strokes: Vec<Vec<Vec2>>,
     dots: Vec<Vec2>,
-    /// An outline to fill, as seen from the middle.
-    filled: Vec<Vec2>,
+    /// A closed shape.
+    outline: Vec<Vec2>,
 }
 
 fn drawing(symbol: Symbol) -> Drawing {
@@ -120,7 +116,7 @@ fn drawing(symbol: Symbol) -> Drawing {
                 let radius = if i % 2 == 0 { 0.4 } else { 0.19 };
                 vec2(0.0, 0.02) + Vec2::angled(-PI / 2.0 + i as f32 * TAU / 10.0) * radius
             });
-            d.filled = points.collect();
+            d.outline = points.collect();
         }
         Symbol::Heart => {
             let points = (0..90).map(|i| {
@@ -132,7 +128,7 @@ fn drawing(symbol: Symbol) -> Drawing {
                     - (4.0 * a).cos();
                 vec2(x, -y - 2.0) * 0.024
             });
-            d.filled = points.collect();
+            d.outline = points.collect();
         }
     }
     d
@@ -149,79 +145,44 @@ fn paint_stroke(painter: &Painter, points: &[Pos2], width: f32, color: Color32) 
     }
 }
 
+/// Drawn straight on the board, as if with a broad marker.
 fn paint_sticker(painter: &Painter, rect: Rect, symbol: Symbol, color: Color32, turn: f32) {
     let rot = Rot2::from_angle(turn);
     let size = rect.width();
-    let place = |by: Vec2| move |p: &Vec2| rect.center() + rot * (*p * size) + by;
+    let place = |p: &Vec2| rect.center() + rot * (*p * size);
     let drawing = drawing(symbol);
-    let width = 0.13 * size;
-    let border = 0.09 * size;
-    // From the bottom up: a soft shadow, the white edge it was cut out with, the colour.
-    let drop = vec2(0.018, 0.035) * size;
-    let layers = [
-        (drop, border * 1.15, Color32::from_black_alpha(75)),
-        (Vec2::ZERO, border, Color32::from_rgb(252, 251, 247)),
-        (Vec2::ZERO, 0.0, color),
-    ];
-    for (i, (by, extra, color)) in layers.into_iter().enumerate() {
-        let place = place(by);
-        for stroke in &drawing.strokes {
-            let points: Vec<Pos2> = stroke.iter().map(&place).collect();
-            if i == 0 {
-                // Without the round joints, which would show where they overlap.
-                painter.line(rounded(points), Stroke::new(width + extra, color));
-            } else {
-                paint_stroke(painter, &points, width + extra, color);
-            }
-        }
-        for dot in &drawing.dots {
-            if i > 0 {
-                painter.circle_filled(place(dot), width * 0.62 + extra / 2.0, color);
-            }
-        }
-        if !drawing.filled.is_empty() {
-            let points: Vec<Pos2> = drawing.filled.iter().map(&place).collect();
-            let mut mesh = Mesh::default();
-            mesh.colored_vertex(rect.center() + by, color);
-            for p in &points {
-                mesh.colored_vertex(*p, color);
-            }
-            let count = points.len() as u32;
-            for i in 0..count {
-                mesh.add_triangle(0, 1 + i, 1 + (i + 1) % count);
-            }
-            painter.add(Shape::mesh(mesh));
-            let mut edge = points.clone();
-            edge.push(points[0]);
-            // Also rounds the points off.
-            let width = extra + 0.045 * size;
-            match i {
-                0 => _ = painter.line(rounded(edge), Stroke::new(width, color)),
-                _ => paint_stroke(painter, &edge, width, color),
-            }
-        }
+    let width = 0.06 * size;
+    for stroke in &drawing.strokes {
+        let points: Vec<Pos2> = stroke.iter().map(place).collect();
+        paint_stroke(painter, &points, width, color);
+    }
+    for dot in &drawing.dots {
+        painter.circle_filled(place(dot), width * 0.68, color);
+    }
+    if !drawing.outline.is_empty() {
+        let mut points: Vec<Pos2> = drawing.outline.iter().map(place).collect();
+        points.push(points[0]);
+        paint_stroke(painter, &points, width * 0.8, color);
     }
 }
 
-/// Cuts the corners off a line until it bends gently everywhere.
-fn rounded(mut points: Vec<Pos2>) -> Vec<Pos2> {
-    for _ in 0..3 {
-        let mut smooth = vec![points[0]];
-        for w in points.windows(2) {
-            smooth.extend([w[0].lerp(w[1], 0.25), w[0].lerp(w[1], 0.75)]);
-        }
-        smooth.push(points[points.len() - 1]);
-        points = smooth;
-    }
-    points
+/// Spaced out a little, as capitals on printed forms are.
+fn words(ctx: &egui::Context, text: &str, height: f32, color: Color32) -> Arc<egui::Galley> {
+    let format = egui::text::TextFormat {
+        font_id: FontId::proportional(FONT * height),
+        extra_letter_spacing: 0.05 * height,
+        color,
+        ..Default::default()
+    };
+    let mut job = egui::text::LayoutJob::default();
+    job.append(&shown(text), 0.0, format);
+    ctx.fonts_mut(|f| f.layout_job(job))
 }
 
 /// The width a stamp with these words needs, for its height.
 fn words_width(ctx: &egui::Context, text: &str, height: f32) -> f32 {
-    let font = FontId::proportional(FONT * STAMP);
-    let text = shown(text);
-    let width = ctx.fonts_mut(|f| f.layout_no_wrap(text, font, INK).size().x);
-    (width / STAMP + 0.75) * height
+    let width = words(ctx, text, STAMP, INK).size().x;
+    (width / STAMP + 0.65) * height
 }
 
 fn shown(text: &str) -> String {
@@ -234,79 +195,26 @@ fn shown(text: &str) -> String {
 fn paint_words(painter: &Painter, rect: Rect, text: &str, color: Color32, turn: f32) {
     let rot = Rot2::from_angle(turn);
     let (center, height) = (rect.center(), rect.height());
-    // Rubber never presses evenly, so the ink is thinner in places.
-    let inking = |i: usize| {
-        let noise = ((i * 7919 + text.len() * 31) % 101) as f32 / 100.0;
-        color.gamma_multiply(0.62 + 0.38 * noise)
-    };
-    for (inset, width) in [(0.03, 0.065), (0.135, 0.025)] {
-        let half = rect.size() / 2.0 - Vec2::splat(inset * height);
-        let outline = rounded_outline(half, 0.14 * height);
-        let mut mesh = Mesh::default();
-        let count = outline.len() as u32;
-        for (i, (p, normal)) in outline.into_iter().enumerate() {
-            let color = inking(i);
-            mesh.colored_vertex(center + rot * p, color);
-            mesh.colored_vertex(center + rot * (p - normal * width * height), color);
-        }
-        for i in 0..count {
-            let (a, b) = (2 * i, 2 * ((i + 1) % count));
-            mesh.add_triangle(a, a + 1, b);
-            mesh.add_triangle(a + 1, b, b + 1);
-        }
-        painter.add(Shape::mesh(mesh));
-    }
-    let font = FontId::proportional(FONT * height);
-    if font.size < 3.0 {
+    let line = 0.045 * height;
+    let frame = rect.shrink(line / 2.0);
+    let corners = [
+        frame.left_top(),
+        frame.right_top(),
+        frame.right_bottom(),
+        frame.left_bottom(),
+    ];
+    let corners = corners.map(|p| center + rot * (p - center));
+    let paper = Color32::from_rgb(246, 245, 241);
+    let edge = Stroke::new(line, color);
+    painter.add(Shape::convex_polygon(corners.to_vec(), paper, edge));
+    if FONT * height < 3.0 {
         return;
     }
-    // Bold, by printing it several times slightly apart.
-    let ink = color.gamma_multiply(0.93);
-    let galley = painter.layout_no_wrap(shown(text), font, ink);
-    let weight = 0.013 * height;
-    for by in [
-        vec2(-1.0, -0.5),
-        vec2(1.0, -0.5),
-        vec2(-1.0, 0.5),
-        vec2(1.0, 0.5),
-    ] {
-        let at = center + rot * (by * weight - galley.size() / 2.0);
-        painter.add(TextShape::new(at, galley.clone(), ink).with_angle(turn));
-    }
-}
-
-/// Points along a rectangle with round corners, and which way is out at each.
-fn rounded_outline(half: Vec2, radius: f32) -> Vec<(Vec2, Vec2)> {
-    let mut points = vec![];
-    let corners = [
-        vec2(1.0, -1.0),
-        vec2(1.0, 1.0),
-        vec2(-1.0, 1.0),
-        vec2(-1.0, -1.0),
-    ];
-    for (i, corner) in corners.into_iter().enumerate() {
-        let middle = corner * (half - Vec2::splat(radius));
-        for step in 0..=6 {
-            let out = Vec2::angled((i as f32 - 1.0 + step as f32 / 6.0) * PI / 2.0);
-            points.push((middle + out * radius, out));
-        }
-        // Points along the side too, for the uneven ink.
-        let next = corners[(i + 1) % 4] * (half - Vec2::splat(radius));
-        let out = Vec2::angled(i as f32 * PI / 2.0);
-        for step in 1..14 {
-            points.push((middle.lerp(next, step as f32 / 14.0) + out * radius, out));
-        }
-    }
-    points
-}
-
-trait Lerp {
-    fn lerp(self, to: Self, t: f32) -> Self;
-}
-
-impl Lerp for Vec2 {
-    fn lerp(self, to: Self, t: f32) -> Self {
-        self + (to - self) * t
+    // Printed twice, a hair apart, for a slightly heavier letter.
+    let galley = words(painter.ctx(), text, height, color);
+    for by in [-0.007, 0.007] {
+        let at = center + rot * (vec2(by * height, 0.0) - galley.size() / 2.0);
+        painter.add(TextShape::new(at, galley.clone(), color).with_angle(turn));
     }
 }
 
@@ -355,7 +263,13 @@ impl App {
                 painter.rect(rect, 4.0, CHALK, edge, StrokeKind::Inside);
             }
             Symbol::Words => paint_words(painter, rect, &card.text, color, turn),
-            _ => paint_sticker(painter, rect, symbol, color, turn),
+            _ => {
+                // Dark ink would vanish on a dark board.
+                let dark = readable_on(self.board.color) == CHALK;
+                let lighter = if dark { 0.35 } else { 0.0 };
+                let color = color.lerp_to_gamma(Color32::WHITE, lighter);
+                paint_sticker(painter, rect, symbol, color, turn);
+            }
         }
     }
 
@@ -368,16 +282,10 @@ impl App {
         } = self.loaded.clone();
         let size = match symbol {
             Symbol::Words => vec2(words_width(ctx, &text, STAMP), STAMP),
-            Symbol::Arrow => Vec2::splat(120.0),
-            _ => Vec2::splat(84.0),
+            Symbol::Arrow => Vec2::splat(72.0),
+            _ => Vec2::splat(44.0),
         };
-        // Nobody stamps perfectly straight.
-        let wobble = ((self.next_id * 37) % 11 - 6) as f32;
-        let turn = match symbol {
-            Symbol::Words => wobble * 0.028,
-            Symbol::Arrow => 0.0,
-            _ => wobble * 0.02,
-        };
+        let turn = 0.0;
         let content = Content::Stamp {
             symbol,
             color,
@@ -437,10 +345,10 @@ impl App {
                     .show(ui, |ui| {
                         for (i, (text, color)) in WORDS.into_iter().enumerate() {
                             let (rect, response) = shelf(ui, vec2(155.0, 46.0));
-                            let height = 32.0;
+                            let height = 28.0;
                             let size = vec2(words_width(ui.ctx(), text, height), height);
                             let rect = Rect::from_center_size(rect.center(), size);
-                            paint_words(ui.painter(), rect, text, color, -0.03);
+                            paint_words(ui.painter(), rect, text, color, 0.0);
                             if response.clicked() {
                                 picked = Some((Symbol::Words, text, color));
                             }

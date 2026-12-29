@@ -2,7 +2,7 @@
 
 use super::*;
 
-const STRING: Color32 = Color32::from_rgb(190, 24, 32);
+const STRING: Color32 = Color32::from_rgb(142, 30, 36);
 const STRING_COLORS: [Color32; 10] = [
     STRING,
     Color32::from_rgb(235, 130, 30),
@@ -81,23 +81,23 @@ impl App {
         let rect = Rect::from_center_size(rect.center(), galley.size() + vec2(18.0, 5.0) * zoom);
         let selected = self.selected_link == Some(link.ends());
         let color = link.color.unwrap_or(STRING);
-        let radius = 4.0 * zoom;
+        let radius = 1.5 * zoom;
         let shadow = rect.translate(vec2(1.0, 2.5) * zoom);
         painter.rect_filled(shadow, radius, Color32::from_black_alpha(80));
         let edge = match selected {
             true => Stroke::new(2.0, SELECTED),
-            false => Stroke::new(1.3 * zoom, color),
+            false => Stroke::new(0.9 * zoom, color),
         };
-        let paper = Color32::from_rgb(252, 248, 236);
+        let paper = Color32::from_rgb(244, 241, 232);
         painter.rect(rect, radius, paper, edge, StrokeKind::Inside);
         // The hole it hangs from.
         let hole = pos2(middle.x, rect.min.y);
-        painter.circle_filled(hole, 3.2 * zoom, color);
+        painter.circle_filled(hole, 2.0 * zoom, color);
         painter.galley(rect.center() - galley.size() / 2.0, galley, INK);
     }
 
     pub(super) fn paint_string(&self, painter: &egui::Painter, points: Vec<Pos2>, color: Color32) {
-        let width = (2.5 * self.view.zoom).clamp(1.2, 6.0);
+        let width = (1.9 * self.view.zoom).clamp(1.0, 5.0);
         // An arrowhead halfway along shows which card is the branch.
         let middle = points.len() / 2;
         let along = (points[middle + 1] - points[middle - 1]).normalized();
