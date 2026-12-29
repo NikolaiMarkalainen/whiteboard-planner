@@ -332,7 +332,7 @@ impl App {
         let on_flag = |c: &Card| flag_rect(c).is_some_and(|f| f.contains(world));
         let mut cards = self.board.cards.iter().rev();
         let card =
-            cards.find(|c| !hidden.contains(&c.id) && (c.rect().contains(world) || on_flag(c)))?;
+            cards.find(|c| !hidden.contains(&c.id) && (areas::touches(c, world) || on_flag(c)))?;
         if !is_note(card) {
             return None;
         }

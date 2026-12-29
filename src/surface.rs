@@ -266,6 +266,31 @@ pub fn paint_note(
     painter.line(bottom, Stroke::new(1.0, shade(0.12)));
 }
 
+/// A strip of masking tape with torn ends.
+pub fn paint_tape(painter: &Painter, rect: Rect, zoom: f32, color: Color32) {
+    const TEETH: usize = 7;
+    // Uneven, but the same every time.
+    let tear = |i: usize| ((i * i * 31 + i * 7) % 17) as f32 / 16.0 * 5.0 * zoom;
+    let row = |i: usize| rect.min.y + rect.height() * i as f32 / TEETH as f32;
+    let strip = |by: Vec2, colors: [Color32; 2]| {
+        let mut mesh = Mesh::default();
+        for i in 0..=TEETH {
+            let color = colors[0].lerp_to_gamma(colors[1], i as f32 / TEETH as f32);
+            mesh.colored_vertex(pos2(rect.min.x + tear(i + 1), row(i)) + by, color);
+            mesh.colored_vertex(pos2(rect.max.x + tear(i + 9), row(i)) + by, color);
+        }
+        for i in 0..TEETH as u32 {
+            mesh.add_triangle(2 * i, 2 * i + 1, 2 * i + 2);
+            mesh.add_triangle(2 * i + 1, 2 * i + 2, 2 * i + 3);
+        }
+        Shape::mesh(mesh)
+    };
+    let shade = Color32::from_black_alpha(55);
+    painter.add(strip(vec2(1.0, 2.0) * zoom, [shade; 2]));
+    let light = color.lerp_to_gamma(Color32::WHITE, 0.25);
+    painter.add(strip(Vec2::ZERO, [light, color]));
+}
+
 /// The white card around a photo.
 pub fn paint_photo_card(painter: &Painter, rect: Rect, zoom: f32, lifted: bool, light: Light) {
     paint_shadow(painter, rect, zoom, lifted, light);

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::{Color32, ColorImage, Pos2, Rect};
 
-use crate::board::{Board, Card, CardId, Content, Error, Link, NOTE_COLORS};
+use crate::board::{Board, Card, CardId, Content, Error, Link, NOTE_COLORS, Symbol};
 use crate::photo;
 use crate::planning::{self, Status};
 
@@ -193,6 +193,19 @@ fn markdown(board: &Board, name: &str, images: &[(CardId, String)]) -> String {
             list(parents),
             list(branches),
         );
+        if card.is_area() {
+            let inside = board.contents(card).map(|id| format!("#{id}"));
+            let inside = inside.collect::<Vec<_>>().join(", ");
+            let _ = writeln!(
+                out,
+                "- Contains: {}",
+                if inside.is_empty() {
+                    "nothing"
+                } else {
+                    &inside
+                }
+            );
+        }
         if let Some(status) = card.status {
             let _ = writeln!(out, "- Status: {}", status.name().to_lowercase());
         }
@@ -260,6 +273,9 @@ fn title(card: &Card) -> String {
     match card.content {
         Content::Image(_) => format!("[image] {title}"),
         Content::Area { .. } => format!("[area] {title}"),
+        Content::Stamp { symbol, .. } if symbol != Symbol::Words => {
+            format!("[{symbol:?} sticker]").to_lowercase()
+        }
         Content::Stamp { .. } => format!("[stamp] {title}"),
         _ => title,
     }

@@ -732,6 +732,98 @@ fn search_flies_to_matches_even_in_folded_branches() {
     assert!(h.app.search.is_none());
 }
 
+#[test]
+fn areas_carry_what_is_on_them() {
+    let mut h = Harness::new();
+    let a = h.note(pos2(300.0, 300.0), "In");
+    let out = h.note(pos2(900.0, 300.0), "Out");
+    h.single_click(pos2(300.0, 300.0));
+    h.key(Key::A, Modifiers::NONE);
+    h.frame(vec![Event::Text("Suspects".into())]);
+    h.key(Key::Escape, Modifiers::NONE);
+    let area = h.app.board.cards[0].clone();
+    assert!(area.is_area(), "areas stay behind everything else");
+    assert_eq!(area.text, "Suspects");
+    assert!(
+        area.rect()
+            .contains_rect(h.app.board.card(a).unwrap().rect())
+    );
+
+    // Moving it by its title takes the note along, but not the one outside.
+    let pos = |h: &Harness, id| h.app.board.card(id).unwrap().pos;
+    let (before, outside) = (pos(&h, a), pos(&h, out));
+    let handle = h.app.view.to_screen(area.pos + vec2(150.0, 20.0));
+    h.drag(handle, handle + vec2(60.0, 40.0));
+    let moved = pos(&h, a) - before;
+    assert!((moved - vec2(60.0, 40.0)).length() < 0.1, "{moved:?}");
+    assert_eq!(pos(&h, out), outside);
+    assert!(h.app.board.cards[0].is_area());
+
+    // The inside is like empty board: a double-click adds a note there.
+    let area = h.app.board.cards[0].rect();
+    let free = h.app.view.to_screen(area.left_bottom() + vec2(18.0, -18.0));
+    let count = h.app.board.cards.len();
+    h.note(free, "New");
+    assert_eq!(h.app.board.cards.len(), count + 1);
+
+    // Duplicating takes the contents too, deleting leaves them.
+    h.app.select_only(h.app.board.cards[0].id);
+    let inside = h.app.board.contents(&h.app.board.cards[0]).count();
+    h.key(Key::D, Modifiers::COMMAND);
+    assert_eq!(h.app.board.cards.len(), count + 2 + inside);
+    h.key(Key::Z, Modifiers::COMMAND);
+    h.app.select_only(h.app.board.cards[0].id);
+    h.key(Key::Delete, Modifiers::NONE);
+    assert_eq!(h.app.board.cards.len(), count);
+    assert!(h.app.board.card(a).is_some());
+}
+
+#[test]
+fn stamps_go_where_clicked_and_can_be_reworded_and_resized() {
+    let mut h = Harness::new();
+    h.app.tool = Tool::Stamp;
+    let at = pos2(400.0, 300.0);
+    h.single_click(at);
+    h.single_click(pos2(700.0, 300.0));
+    assert_eq!(h.app.board.cards.len(), 2);
+    h.key(Key::Escape, Modifiers::NONE);
+    let stamp = |h: &Harness| {
+        h.app
+            .board
+            .cards
+            .iter()
+            .find(|c| c.id == 1)
+            .unwrap()
+            .clone()
+    };
+    let center = h.app.view.to_screen(stamp(&h).rect().center());
+    assert!((center - at).length() < 0.1);
+    let narrow = stamp(&h).size;
+
+    // The frame grows with the words, around the same middle.
+    h.single_click(at);
+    h.click(at);
+    h.frame(vec![]);
+    h.frame(vec![Event::Text(" at last".into())]);
+    h.key(Key::Escape, Modifiers::NONE);
+    let wide = stamp(&h);
+    assert_eq!(wide.text, "SOLVED at last");
+    assert!(wide.size.x > narrow.x + 50.0 && wide.size.y == narrow.y);
+    let center = h.app.view.to_screen(wide.rect().center());
+    assert!((center - at).length() < 0.1);
+
+    h.app.select_only(1);
+    let corner = h.app.view.to_screen(stamps::corners(&wide)[2]);
+    h.drag(corner, corner + (corner - at));
+    let big = stamp(&h);
+    assert!(
+        (big.size.y / wide.size.y - 2.0).abs() < 0.05,
+        "{:?}",
+        big.size
+    );
+    assert!((h.app.view.to_screen(big.rect().center()) - at).length() < 0.1);
+}
+
 /// Writes a board that shows the planning features: `PLAN_BOARD=/some/file.board`
 #[test]
 #[ignore]
@@ -791,6 +883,95 @@ fn write_plan_board() {
     h.app.board.links[0].label = "blocks".into();
     h.app.board.links[2].label = "leads to".into();
     h.app.board.links[2].color = Some(Color32::from_rgb(40, 100, 210));
+    h.app.selection = ids[..3].iter().copied().collect();
+    h.app.add_area();
+    h.app.board.cards[0].text = "Sprint 1".into();
+    h.app.board.cards[0].size.y += 70.0;
+    let stamps = [
+        (
+            Symbol::Words,
+            "Solved",
+            3,
+            pos2(800.0, 330.0),
+            vec2(170.0, 58.0),
+            -0.14,
+        ),
+        (
+            Symbol::Words,
+            "Top secret",
+            0,
+            pos2(820.0, 520.0),
+            vec2(230.0, 58.0),
+            0.1,
+        ),
+        (
+            Symbol::Arrow,
+            "",
+            0,
+            pos2(410.0, 520.0),
+            Vec2::splat(120.0),
+            0.2,
+        ),
+        (
+            Symbol::Question,
+            "",
+            5,
+            pos2(990.0, 200.0),
+            Vec2::splat(84.0),
+            0.1,
+        ),
+        (
+            Symbol::Exclamation,
+            "",
+            1,
+            pos2(1070.0, 200.0),
+            Vec2::splat(84.0),
+            0.0,
+        ),
+        (
+            Symbol::Check,
+            "",
+            3,
+            pos2(990.0, 300.0),
+            Vec2::splat(84.0),
+            0.0,
+        ),
+        (
+            Symbol::Cross,
+            "",
+            0,
+            pos2(1070.0, 300.0),
+            Vec2::splat(84.0),
+            0.0,
+        ),
+        (
+            Symbol::Star,
+            "",
+            2,
+            pos2(990.0, 400.0),
+            Vec2::splat(84.0),
+            0.1,
+        ),
+        (
+            Symbol::Heart,
+            "",
+            7,
+            pos2(1070.0, 400.0),
+            Vec2::splat(84.0),
+            -0.1,
+        ),
+    ];
+    for (symbol, text, color, at, size, turn) in stamps {
+        let color = stamps::COLORS[color];
+        let content = Content::Stamp {
+            symbol,
+            color,
+            turn,
+        };
+        let at = h.app.view.to_world(at);
+        let id = h.app.add_card(at, size, text.into(), content);
+        h.app.fit_text(&ctx, id);
+    }
     h.app.board.save(Path::new(&path)).unwrap();
 }
 

@@ -41,6 +41,8 @@ cargo run --release
 | Move a selection | Drag anything in it |
 | Copy, cut, paste | Ctrl+C, Ctrl+X, Ctrl+V; strings between the copied cards come along |
 | Duplicate | Ctrl+D |
+| Named area | `A` or "Add area", around the selection if there is one; drag its title or edge to move it with everything on it |
+| Stamps and stickers | "Stamps" in the toolbar, then click; turn and recolour one by selecting it, double-click to change its words |
 | Find a word | Ctrl+F; Enter flies to the next match |
 | Delete | Select a card or string, then `Del` |
 | Undo / redo | Ctrl+Z / Ctrl+Shift+Z |

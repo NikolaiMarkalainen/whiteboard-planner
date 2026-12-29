@@ -1,8 +1,10 @@
 //! The window: toolbar, canvas, and everything you can do with the mouse and keyboard.
 
+mod areas;
 mod clipboard;
 mod notes;
 mod search;
+mod stamps;
 mod strings;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -19,7 +21,7 @@ use eframe::egui::{
 
 use crate::board::{
     Board, Card, CardId, Content, Duck, Error, Ink, Lamp, Link, Material, NOTE_COLORS,
-    PHOTO_BORDER, PHOTO_CAPTION, distance_to_segment,
+    PHOTO_BORDER, PHOTO_CAPTION, Symbol, distance_to_segment,
 };
 use crate::color_wheel::{self, CHALK, INK, menu, readable_on};
 use crate::duck::{self, Pose};
@@ -99,6 +101,7 @@ enum Tool {
     Pen,
     Text,
     Eraser,
+    Stamp,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -251,6 +254,10 @@ pub struct App {
     viewer: Option<(CardId, Option<usize>)>,
 
     textures: Textures,
+    /// What the stamp tool stamps.
+    loaded: stamps::Loaded,
+    /// Colour for new areas.
+    area_color: Color32,
     clip: clipboard::Clip,
     /// Only while the search bar is open.
     search: Option<search::Search>,
@@ -306,6 +313,8 @@ impl Default for App {
             lamp_color: LIGHT_COLORS[0],
             viewer: None,
             textures: Textures::default(),
+            loaded: Default::default(),
+            area_color: NOTE_COLORS[2],
             clip: Default::default(),
             search: None,
             flight: None,
@@ -349,6 +358,8 @@ impl App {
             note_color: self.note_color,
             lamp_color: self.lamp_color,
             clip: std::mem::take(&mut self.clip),
+            loaded: std::mem::take(&mut self.loaded),
+            area_color: self.area_color,
             title: std::mem::take(&mut self.title),
             ..Self::default()
         };
@@ -795,6 +806,7 @@ impl App {
                         Tool::Area => "Drag a box around notes and drawings, then drag any of them to move them all. Ctrl adds to the selection.",
                         Tool::Pen => "Drag to draw. Middle-drag or scroll to move. Esc when done.",
                         Tool::Text => "Click where the text should go.",
+                        Tool::Stamp => "Click to stamp, as often as you like. Esc when done.",
                         Tool::Eraser => "Drag over drawings to rub them out. Cards and strings are safe. Esc when done.",
                     },
                     status => status,
@@ -903,6 +915,9 @@ impl App {
         } else if pressed(Modifiers::NONE, Key::N) {
             self.add_note(self.center());
             self.swallow_typing(ctx);
+        } else if pressed(Modifiers::NONE, Key::A) {
+            self.add_area();
+            self.swallow_typing(ctx);
         } else if pressed(Modifiers::NONE, Key::S) {
             self.cycle_status();
         } else if pressed(Modifiers::NONE, Key::C)
@@ -1009,6 +1024,11 @@ impl App {
         {
             self.pick_images(&ctx);
         }
+        let hint = "A named part of the board that carries what is on it. Goes around the selection, if there is one (A)";
+        if ui.button("Add area").on_hover_text(hint).clicked() {
+            self.add_area();
+        }
+        self.stamp_menu(ui);
         self.board_menu(ui);
         let hint = "Add space on all sides. Or drag any side of the frame";
         if ui.button("Expand").on_hover_text(hint).clicked() {
@@ -1087,6 +1107,7 @@ impl App {
         }
         self.note_tools(ui);
         self.string_tools(ui);
+        self.area_tools(ui);
         if let Some(id) = self.single_selection() {
             if ui.button("Add branch").on_hover_text("B").clicked() {
                 self.add_branch(id);
@@ -1333,6 +1354,7 @@ impl App {
             Tool::Select | Tool::Area if restyle_text => {
                 ui.add(egui::Slider::new(&mut size, 10.0..=120.0).text("Size"));
             }
+            Tool::Stamp => self.stamp_options(ui),
             Tool::Select | Tool::Area => {}
         }
 
@@ -1445,7 +1467,7 @@ impl App {
     fn card_at(&self, p: Pos2, hidden: &HashSet<CardId>) -> Option<&Card> {
         let world = self.view.to_world(p);
         let mut cards = self.board.cards.iter().rev();
-        cards.find(|c| !hidden.contains(&c.id) && c.rect().contains(world))
+        cards.find(|c| !hidden.contains(&c.id) && areas::touches(c, world))
     }
 
     fn pin_at(&self, p: Pos2, hidden: &HashSet<CardId>) -> Option<CardId> {
@@ -1477,9 +1499,9 @@ impl App {
         Some((card.id, Some(index)))
     }
 
-    /// Plain text looks plain until it is selected or tied to something.
+    /// Plain text, areas and stamps look plain until one is selected or tied to something.
     fn shows_pin(&self, card: &Card) -> bool {
-        !matches!(card.content, Content::Text { .. })
+        matches!(card.content, Content::Note { .. } | Content::Image(_))
             || self.selection.contains(&card.id)
             || self
                 .board
@@ -1837,7 +1859,8 @@ impl App {
     }
 
     fn resize_handle(&self, card: &Card) -> Rect {
-        Rect::from_center_size(self.view.rect(card.rect()).max, Vec2::splat(12.0))
+        let corner = stamps::corners(card)[2];
+        Rect::from_center_size(self.view.to_screen(corner), Vec2::splat(12.0))
     }
 
     fn pointer(&mut self, ui: &Ui, response: &egui::Response, hidden: &HashSet<CardId>) {
@@ -1884,7 +1907,16 @@ impl App {
                 }
                 Drag::Resize { id, start, size } => {
                     if let Some(card) = self.board.card_mut(*id) {
-                        card.size = resized(&card.content, *size, world - *start);
+                        if let Content::Stamp { .. } = card.content {
+                            // It may be turned, so it grows evenly around its middle.
+                            let center = card.rect().center();
+                            let from = start.distance(center).max(1.0);
+                            let least = 20.0 / size.min_elem();
+                            card.size = *size * (world.distance(center) / from).max(least);
+                            card.pos = center - card.size / 2.0;
+                        } else {
+                            card.size = resized(&card.content, *size, world - *start);
+                        }
                     }
                 }
                 Drag::Duck { offset } => {
@@ -1959,6 +1991,12 @@ impl App {
             {
                 self.add_text(self.view.to_world(p));
             }
+        } else if self.tool == Tool::Stamp {
+            if response.clicked()
+                && let Some(p) = pointer
+            {
+                self.press_stamp(ui.ctx(), self.view.to_world(p));
+            }
         } else if response.clicked()
             && !modifiers.command
             && let Some(p) = pointer
@@ -1983,9 +2021,15 @@ impl App {
                 matches!(c.content, Content::Image(_))
                     && photo_rect(c).contains(self.view.to_world(p))
             };
-            match self.card_at(p, hidden).map(|c| (c.id, on_photo(c))) {
-                Some((id, true)) => self.viewer = Some((id, None)),
-                Some((id, false)) => self.editing = Some((id, true)),
+            let sticker = |c: &Card| match c.content {
+                Content::Stamp { symbol, .. } => symbol != Symbol::Words,
+                _ => false,
+            };
+            let card = self.card_at(p, hidden);
+            match card.map(|c| (c.id, on_photo(c), sticker(c))) {
+                Some((id, true, _)) => self.viewer = Some((id, None)),
+                Some((_, _, true)) => {}
+                Some((id, ..)) => self.editing = Some((id, true)),
                 None => {
                     self.add_note(self.view.to_world(p));
                 }
@@ -2047,7 +2091,7 @@ impl App {
                 Drag::Frame { sides, .. } => resize_cursor(*sides),
                 Drag::Draw { .. } | Drag::Erase { .. } => CursorIcon::None,
                 Drag::None if self.tray_item_at(p).is_some() => CursorIcon::PointingHand,
-                Drag::None if drawing => CursorIcon::None,
+                Drag::None if drawing || self.tool == Tool::Stamp => CursorIcon::None,
                 Drag::None if self.tool == Tool::Text => CursorIcon::Text,
                 Drag::None if self.ink_at(p).is_some() => CursorIcon::Move,
                 Drag::None if self.tool == Tool::Area => {
@@ -2156,10 +2200,9 @@ impl App {
                 cards.extend(self.board.descendants(*id));
             }
         }
-        (
-            self.with_collapsed_branches(cards),
-            self.ink_selection.clone(),
-        )
+        let mut ink = self.ink_selection.clone();
+        self.add_contents(&mut cards, &mut ink);
+        (self.with_collapsed_branches(cards), ink)
     }
 
     /// Picks up everything selected, and with `branches` also what hangs below it.
@@ -2204,7 +2247,14 @@ impl App {
                 }
                 let area = Rect::from_two_pos(start, self.view.to_world(p));
                 let cards = self.board.cards.iter();
-                let cards = cards.filter(|c| !hidden.contains(&c.id) && area.intersects(c.rect()));
+                let cards = cards.filter(|c| {
+                    // An area only counts when the box goes all the way around it.
+                    let inside = match c.is_area() {
+                        true => area.contains_rect(c.rect()),
+                        false => area.intersects(c.rect()),
+                    };
+                    inside && !hidden.contains(&c.id)
+                });
                 self.selection.extend(cards.map(|c| c.id));
                 let ink = self.board.ink.iter().enumerate();
                 let ink = ink.filter(|(_, ink)| ink.points.iter().any(|p| area.contains(*p)));
@@ -2220,6 +2270,9 @@ impl App {
         let Some(card) = self.board.card_mut(id) else {
             return;
         };
+        if let Content::Stamp { .. } = card.content {
+            return self.fit_stamp(ctx, id);
+        }
         let padding = padding(card);
         let width = card.size.x - 2.0 * padding.x;
         let job = notes::text_job(card, 1.0, width);
@@ -2298,7 +2351,9 @@ impl App {
                     self.paint_late(painter, card);
                     surface::paint_note(painter, rect, *color, zoom, lifted, light);
                 }
-                Content::Text { .. } | Content::Area { .. } | Content::Stamp { .. } => {}
+                Content::Text { .. } => {}
+                Content::Area { color } => self.paint_area(painter, card, *color),
+                Content::Stamp { .. } => self.paint_stamp(painter, card, editing),
                 Content::Image(data) => {
                     surface::paint_photo_card(painter, rect, zoom, lifted, light);
                     let area = self.view.rect(photo_rect(card));
@@ -2339,7 +2394,8 @@ impl App {
                 }
             }
             // Text too small to read is slow to draw and only adds noise.
-            if !editing && font_size(card) * zoom > 3.0 {
+            let plain = !matches!(card.content, Content::Area { .. } | Content::Stamp { .. });
+            if plain && !editing && font_size(card) * zoom > 3.0 {
                 self.paint_text(painter, card, text_area);
             }
             self.paint_extras(painter, card);
@@ -2354,7 +2410,12 @@ impl App {
             }
             if self.selection.contains(&card.id) {
                 let stroke = Stroke::new(2.0, SELECTED);
-                painter.rect_stroke(rect, radius, stroke, StrokeKind::Outside);
+                if let Content::Stamp { .. } = card.content {
+                    let corners = stamps::corners(card).map(|p| self.view.to_screen(p));
+                    painter.add(Shape::closed_line(corners.to_vec(), stroke));
+                } else {
+                    painter.rect_stroke(rect, radius, stroke, StrokeKind::Outside);
+                }
                 if self.selection.len() == 1 {
                     let handle = self.resize_handle(card);
                     painter.rect_filled(handle, 2.0, Color32::WHITE);
@@ -2427,6 +2488,7 @@ impl App {
                     painter.circle_stroke(p, r, Stroke::new(3.0, Color32::from_black_alpha(90)));
                     painter.circle_stroke(p, r, Stroke::new(1.0, Color32::WHITE));
                 }
+                Drag::None if self.tool == Tool::Stamp => self.paint_loaded(painter, p),
                 Drag::String { from } => {
                     self.paint_loose_string(painter, from);
                 }
@@ -2472,7 +2534,11 @@ impl App {
             Content::Note { .. } => egui::TextEdit::multiline(&mut card.text),
             Content::Text { .. } => egui::TextEdit::multiline(&mut card.text)
                 .hint_text(egui::RichText::new("Type here").color(color.gamma_multiply(0.5))),
-            _ => egui::TextEdit::singleline(&mut card.text).hint_text("Caption"),
+            Content::Area { .. } => egui::TextEdit::singleline(&mut card.text).hint_text("Name"),
+            Content::Stamp { .. } => egui::TextEdit::singleline(&mut card.text)
+                .hint_text("Words")
+                .align(Align2::CENTER_CENTER),
+            Content::Image(_) => egui::TextEdit::singleline(&mut card.text).hint_text("Caption"),
         };
         let edit = edit
             .id(editor_id(id))
@@ -2529,6 +2595,8 @@ fn padding(card: &Card) -> Vec2 {
 fn font_size(card: &Card) -> f32 {
     match card.content {
         Content::Text { size, .. } => size,
+        Content::Area { .. } => areas::TITLE_FONT,
+        Content::Stamp { .. } => card.size.y * stamps::FONT,
         _ => FONT_SIZE,
     }
 }
@@ -2600,10 +2668,9 @@ impl Textures {
 fn text_rect(card: &Card) -> Rect {
     let rect = card.rect();
     match card.content {
-        Content::Note { .. }
-        | Content::Text { .. }
-        | Content::Area { .. }
-        | Content::Stamp { .. } => {
+        Content::Area { .. } => areas::title_rect(card),
+        Content::Stamp { .. } => rect.shrink2(rect.size() * vec2(0.02, 0.14)),
+        Content::Note { .. } | Content::Text { .. } => {
             let mut rect = rect.shrink2(padding(card));
             rect.max.y -= below_text(card);
             rect
@@ -2621,9 +2688,10 @@ fn text_rect(card: &Card) -> Rect {
 /// Photos keep their proportions; notes can be any shape.
 fn resized(content: &Content, size: Vec2, delta: Vec2) -> Vec2 {
     match content {
-        Content::Note { .. } | Content::Area { .. } | Content::Stamp { .. } => {
-            (size + delta).max(vec2(80.0, 60.0))
-        }
+        Content::Note { .. } => (size + delta).max(vec2(80.0, 60.0)),
+        Content::Area { .. } => (size + delta).max(vec2(140.0, 90.0)),
+        // Handled where the pointer moves.
+        Content::Stamp { .. } => size,
         // The height follows from the text once the drag ends.
         Content::Text { .. } => vec2((size.x + delta.x).max(60.0), size.y),
         Content::Image(_) => {

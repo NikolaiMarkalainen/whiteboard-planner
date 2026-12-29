@@ -440,6 +440,14 @@ impl Board {
         hidden
     }
 
+    /// Cards lying on a named area.
+    pub fn contents(&self, area: &Card) -> impl Iterator<Item = CardId> {
+        let (id, rect) = (area.id, area.rect());
+        let cards = self.cards.iter();
+        let inside = cards.filter(move |c| c.id != id && rect.contains(c.rect().center()));
+        inside.map(|c| c.id)
+    }
+
     pub fn link_mut(&mut self, ends: (CardId, CardId)) -> Option<&mut Link> {
         self.links.iter_mut().find(|l| l.ends() == ends)
     }
