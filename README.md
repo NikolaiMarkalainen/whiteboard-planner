@@ -19,13 +19,14 @@ cargo run --release
 | Zoom | Ctrl+scroll or pinch; `F` fits the whole board |
 | New note | Double-click empty board, or `N` |
 | Edit a note or caption | Double-click it; `Esc` to finish |
-| Add images | Drop files, paste with Ctrl+V, or "Images" |
-| Attach images to a note | Select the note, then drop, paste or "Attach image" |
+| Add images | Drop files, paste with Ctrl+V, or the picture button |
+| Attach images to a note | Select the note, then drop, paste or the paperclip |
 | Checklist on a note | Select it and press `C`, or start a line with `[ ]`; Enter adds the next box, click a box to tick it |
 | Status | `S` steps through to do, doing and done, as does clicking the coloured flag; "Status" in the toolbar can also remove it |
 | Due date | "Due date" in the toolbar, with a note selected. Late notes glow red until they are done |
 | Link to a web page or file | "Link" in the toolbar, drop any file on the window with the note selected, or just write the address in the note. Click it to open |
 | Enlarge an image | Click a thumbnail, or double-click a photo |
+| Pick up a colour | `I` or "Pick colour", then click anything on the board: a note, a thread, a drawing or a photo. It goes to what is selected, or else to the pen |
 | Colour notes | "Notes" in the toolbar; also sets the colour of new notes |
 | Tie a string | Drag from a card's pin to another card, or to empty board for a new note |
 | Write on a string | Click the string, then type in the toolbar; its direction is there too |
@@ -40,10 +41,10 @@ cargo run --release
 | Pick up a marker | Click one on the tray (whiteboard and chalkboard) |
 | Back to selecting | `V` or `Esc` |
 | Board colour and texture | "Board" in the toolbar |
-| Light the board with a lamp | `L`, or "Lamp" in the toolbar; drag its head to move it, and pick its colour, direction and shadow length under "Light" |
-| Rubber duck | `Q` or "Duck"; click it when you are stuck and it asks you a question, hold the mouse on it to squeeze it, drag it anywhere (it hops onto the top or bottom edge of the frame when close), right-drag to turn it. Left alone, it falls asleep |
-| Sounds on or off | "Sound" in the toolbar |
-| Expand the board | "Expand" in the toolbar, drag any side of the frame, or just put something past the edge |
+| Light the board with a lamp | `L`, or the lamp in the toolbar; drag its head to move it, and pick its colour, direction and shadow length under "Light" |
+| Rubber duck | `Q` or the bird in the toolbar; click it when you are stuck and it asks you a question, hold the mouse on it to squeeze it, drag it anywhere (it hops onto the top or bottom edge of the frame when close), right-drag to turn it. Left alone, it falls asleep |
+| Sounds on or off | The speaker in the toolbar |
+| Expand the board | The outward arrows in the toolbar, drag any side of the frame, or just put something past the edge |
 | Select several notes and drawings | `M` or "Select area", then drag a box; or Ctrl+click, or Shift+drag |
 | Move a selection | Drag anything in it |
 | Copy, cut, paste | Ctrl+C, Ctrl+X, Ctrl+V; strings between the copied cards come along |
@@ -76,7 +77,7 @@ access to your files or to the board itself.
 
 ## Sharing a board
 
-"Export" in the toolbar makes a picture (PNG) or a PDF of the whole board, sharp enough to
+The export button (an arrow out of a box) makes a picture (PNG) or a PDF of the whole board, sharp enough to
 zoom into. From a terminal:
 
 ```bash
@@ -105,3 +106,8 @@ git tag v0.1.1 && git push origin v0.1.1
 ```
 
 The Linux build needs Ubuntu 22.04 or a similarly recent system.
+
+## Credits
+
+The icons on the buttons are from [Phosphor](https://phosphoricons.com), under the
+[MIT licence](assets/phosphor-license.txt).

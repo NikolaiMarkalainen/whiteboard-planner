@@ -3,6 +3,7 @@
 mod advice;
 mod areas;
 mod clipboard;
+mod dropper;
 mod notes;
 mod search;
 mod stamps;
@@ -28,6 +29,7 @@ use crate::board::{
 use crate::color_wheel::{self, CHALK, INK, menu, readable_on};
 use crate::duck::{self, Pose};
 use crate::export;
+use crate::icons;
 use crate::photo;
 use crate::physics::{Key as RopeKey, Physics, Squeeze};
 use crate::picture;
@@ -107,6 +109,8 @@ enum Tool {
     Text,
     Eraser,
     Stamp,
+    /// Picks up a colour, and then gives way to the tool before it.
+    Dropper,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -237,6 +241,8 @@ pub struct App {
     surface: Surface,
 
     tool: Tool,
+    before_dropper: Tool,
+    sampled: dropper::Sampled,
     /// `None` picks dark or light to suit the board.
     pen_color: Option<Color32>,
     /// Pen and eraser sizes are in screen points, so zoom in for finer work.
@@ -319,6 +325,8 @@ impl Default for App {
             physics: Physics::default(),
             surface: Surface::default(),
             tool: Tool::Select,
+            before_dropper: Tool::Select,
+            sampled: Default::default(),
             pen_color: None,
             pen_width: 4.0,
             eraser_width: 30.0,
@@ -922,11 +930,11 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(format!("{:.0}%", self.view.zoom * 100.0));
                 let hint = "Find a word on the board and fly to it (Ctrl+F)";
-                if ui.button("Find").on_hover_text(hint).clicked() {
+                if ui.button(icons::label(ui, icons::MAGNIFYING_GLASS, "Find")).on_hover_text(hint).clicked() {
                     self.open_search();
                 }
                 let hint = "Show the whole board (F)";
-                if ui.button("Fit").on_hover_text(hint).clicked() {
+                if ui.button(icons::label(ui, icons::CORNERS_OUT, "Fit")).on_hover_text(hint).clicked() {
                     self.fit_requested = true;
                 }
                 ui.separator();
@@ -937,6 +945,7 @@ impl App {
                         Tool::Pen => "Drag to draw. Middle-drag or scroll to move. Esc when done.",
                         Tool::Text => "Click where the text should go.",
                         Tool::Stamp => "Click to stamp, as often as you like. Esc when done.",
+                        Tool::Dropper => "Click anything to pick up its colour, for the pen or for what is selected. Esc to cancel.",
                         Tool::Eraser => "Drag over drawings to rub them out. Cards and strings are safe. Esc when done.",
                     },
                     status => status,
@@ -1044,6 +1053,8 @@ impl App {
             self.tool = Tool::Text;
         } else if pressed(Modifiers::NONE, Key::E) {
             self.tool = Tool::Eraser;
+        } else if pressed(Modifiers::NONE, Key::I) {
+            self.take_dropper();
         } else if pressed(Modifiers::NONE, Key::L) {
             self.toggle_lamp();
         } else if pressed(Modifiers::NONE, Key::F) {
@@ -1128,37 +1139,49 @@ impl App {
 
     fn toolbar(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        if ui.button("New").on_hover_text("Ctrl+N").clicked() {
+        if icons::button(ui, true, icons::FILE_PLUS, "New board (Ctrl+N)").clicked() {
             self.try_leave(&ctx, Leave::New);
         }
-        if ui.button("Open").on_hover_text("Ctrl+O").clicked() {
+        if icons::button(ui, true, icons::FOLDER_OPEN, "Open (Ctrl+O)").clicked() {
             self.try_leave(&ctx, Leave::Open);
         }
-        if ui.button("Save").on_hover_text("Ctrl+S").clicked() {
+        if icons::button(ui, true, icons::FLOPPY_DISK, "Save (Ctrl+S)").clicked() {
             self.save(&ctx);
         }
-        if ui.button("Save as").on_hover_text("Ctrl+Shift+S").clicked() {
+        if icons::button(ui, true, icons::FLOPPY_DISK_BACK, "Save as (Ctrl+Shift+S)").clicked() {
             self.save_as(&ctx);
         }
-        menu(ui, Button::new("Export"), |ui| {
-            if ui.button("Picture (PNG)").clicked() {
+        let label = icons::label(ui, icons::EXPORT, "");
+        let export = menu(ui, Button::new(label), |ui| {
+            if ui
+                .button(icons::label(ui, icons::IMAGE, "Picture (PNG)"))
+                .clicked()
+            {
                 self.pick_picture(&ctx, "Picture", "png");
                 ui.close();
             }
-            if ui.button("PDF").clicked() {
+            if ui
+                .button(icons::label(ui, icons::FILE_PDF, "PDF"))
+                .clicked()
+            {
                 self.pick_picture(&ctx, "PDF", "pdf");
                 ui.close();
             }
             let hint = "Markdown and image files that Claude can read";
-            if ui.button("Text and images").on_hover_text(hint).clicked() {
+            if ui
+                .button(icons::label(ui, icons::FILE_TEXT, "Text and images"))
+                .on_hover_text(hint)
+                .clicked()
+            {
                 self.export(&ctx);
                 ui.close();
             }
         });
+        icons::named(export, "Export as a picture, PDF or text");
         let mut open = self.write.is_some();
         let hint = "Make a status report, a document or a question for an AI from the board, or from what is selected (W)";
         if ui
-            .toggle_value(&mut open, "Write")
+            .toggle_value(&mut open, icons::label(ui, icons::NOTE_PENCIL, "Write"))
             .on_hover_text(hint)
             .clicked()
         {
@@ -1166,7 +1189,7 @@ impl App {
         }
         ui.separator();
         if ui
-            .button("Add note")
+            .button(icons::label(ui, icons::PLUS, "Add note"))
             .on_hover_text("N, or double-click the board")
             .clicked()
         {
@@ -1174,83 +1197,111 @@ impl App {
         }
         self.note_color_menu(ui);
         self.thread_color_menu(ui);
-        if ui
-            .button("Images")
-            .on_hover_text("Or drop files, or paste with Ctrl+V")
-            .clicked()
-        {
+        let hint = "Add images. Or drop files, or paste with Ctrl+V";
+        if icons::button(ui, true, icons::IMAGE, hint).clicked() {
             self.pick_images(&ctx);
         }
         let hint = "Add a named part of the board that carries what is on it. Goes around the selection, if there is one (A)";
-        if ui.button("Area").on_hover_text(hint).clicked() {
+        if ui
+            .button(icons::label(ui, icons::BOUNDING_BOX, "Area"))
+            .on_hover_text(hint)
+            .clicked()
+        {
             self.add_area();
         }
         self.stamp_menu(ui);
         self.board_menu(ui);
-        let hint = "Add space on all sides. Or drag any side of the frame";
-        if ui.button("Expand").on_hover_text(hint).clicked() {
+        let hint = "Expand the board on all sides. Or drag any side of the frame";
+        if icons::button(ui, true, icons::ARROWS_OUT, hint).clicked() {
             self.board.area = self.board.area.expand2(vec2(400.0, 250.0));
             self.fit_requested = true;
         }
         let mut lit = self.board.lamp.is_some();
-        let hint = "Light the board with a lamp you can drag around (L)";
-        if ui
-            .toggle_value(&mut lit, "Lamp")
-            .on_hover_text(hint)
-            .clicked()
-        {
+        let hint = "Lamp: light the board with a lamp you can drag around (L)";
+        let button = ui.toggle_value(&mut lit, icons::label(ui, icons::LAMP, ""));
+        if icons::named(button, hint).clicked() {
             self.toggle_lamp();
         }
         self.lamp_menu(ui);
         let mut out = self.board.duck.is_some();
-        let hint = "A rubber duck to talk your problems through with. Click it for a question, hold to squeeze it, drag to move it, right-drag to turn it (Q)";
-        if ui
-            .toggle_value(&mut out, "Duck")
-            .on_hover_text(hint)
-            .clicked()
-        {
+        let hint = "Duck: a rubber duck to talk your problems through with. Click it for a question, hold to squeeze it, drag to move it, right-drag to turn it (Q)";
+        let button = ui.toggle_value(&mut out, icons::label(ui, icons::BIRD, ""));
+        if icons::named(button, hint).clicked() {
             self.toggle_duck();
         }
         let mut sound = !self.sounds.muted;
-        let hint = "Squeaks, pins and pen scratches";
-        ui.toggle_value(&mut sound, "Sound").on_hover_text(hint);
+        let icon = match sound {
+            true => icons::SPEAKER_HIGH,
+            false => icons::SPEAKER_SLASH,
+        };
+        let hint = "Sound: squeaks, pins and pen scratches";
+        icons::named(
+            ui.toggle_value(&mut sound, icons::label(ui, icon, "")),
+            hint,
+        );
         self.sounds.muted = !sound;
         ui.separator();
         let can_undo = !self.undo.is_empty() || self.board != self.committed;
-        if ui
-            .add_enabled(can_undo, Button::new("Undo"))
-            .on_hover_text("Ctrl+Z")
-            .clicked()
-        {
+        if icons::button(ui, can_undo, icons::ARROW_U_UP_LEFT, "Undo (Ctrl+Z)").clicked() {
             self.step_history(true);
         }
         let can_redo = !self.redo.is_empty();
-        if ui
-            .add_enabled(can_redo, Button::new("Redo"))
-            .on_hover_text("Ctrl+Shift+Z")
-            .clicked()
-        {
+        if icons::button(ui, can_redo, icons::ARROW_U_UP_RIGHT, "Redo (Ctrl+Shift+Z)").clicked() {
             self.step_history(false);
         }
     }
 
     /// The tools, and what can be done with whatever is selected.
     fn tool_row(&mut self, ui: &mut Ui) {
-        for (tool, name, hint) in [
-            (Tool::Select, "Select", "Move and connect things (V)"),
+        for (tool, icon, name, hint) in [
+            (
+                Tool::Select,
+                icons::CURSOR,
+                "Select",
+                "Move and connect things (V)",
+            ),
             (
                 Tool::Area,
+                icons::SELECTION,
                 "Select area",
                 "Drag a box around notes and drawings, then move them together (M)",
             ),
-            (Tool::Pen, "Pen", "Draw on the board (P)"),
-            (Tool::Text, "Text", "Write straight on the board (T)"),
-            (Tool::Eraser, "Eraser", "Rub out drawings (E)"),
+            (
+                Tool::Pen,
+                icons::PENCIL_SIMPLE,
+                "Pen",
+                "Draw on the board (P)",
+            ),
+            (
+                Tool::Text,
+                icons::TEXT_T,
+                "Text",
+                "Write straight on the board (T)",
+            ),
+            (
+                Tool::Eraser,
+                icons::ERASER,
+                "Eraser",
+                "Rub out drawings (E)",
+            ),
         ] {
-            ui.selectable_value(&mut self.tool, tool, name)
+            ui.selectable_value(&mut self.tool, tool, icons::label(ui, icon, name))
                 .on_hover_text(hint);
         }
+        let hint = "Pick up a colour from anything on the board, even a photo. It goes to what is selected, or else to the pen (I)";
+        let label = icons::label(ui, icons::EYEDROPPER, "Pick colour");
+        let picking = self.tool == Tool::Dropper;
+        if ui
+            .selectable_label(picking, label)
+            .on_hover_text(hint)
+            .clicked()
+        {
+            self.take_dropper();
+        }
         self.tool_options(ui);
+        if !matches!(self.tool, Tool::Select | Tool::Area | Tool::Dropper) {
+            return; // Drawing and writing leave the selection alone.
+        }
         let anything = !self.selection.is_empty() || !self.ink_selection.is_empty();
         if anything || self.selected_link.is_some() {
             ui.separator();
@@ -1259,24 +1310,31 @@ impl App {
         self.string_tools(ui);
         self.area_tools(ui);
         if let Some(id) = self.single_selection() {
-            if ui.button("Add branch").on_hover_text("B").clicked() {
+            if ui
+                .button(icons::label(ui, icons::TREE_STRUCTURE, "Add branch"))
+                .on_hover_text("B")
+                .clicked()
+            {
                 self.add_branch(id);
             }
             let has_children = self.board.has_children(id);
             if let Some(card) = self.board.card_mut(id)
                 && (has_children || card.collapsed)
             {
-                let label = if card.collapsed { "Expand" } else { "Collapse" };
-                if ui.button(label).clicked() {
+                let (icon, name) = match card.collapsed {
+                    true => (icons::CARET_DOWN, "Unfold the branch"),
+                    false => (icons::CARET_UP, "Fold the branch"),
+                };
+                if icons::button(ui, true, icon, name).clicked() {
                     card.collapsed = !card.collapsed;
                 }
             }
         }
-        if anything && ui.button("Duplicate").on_hover_text("Ctrl+D").clicked() {
+        if anything && icons::button(ui, true, icons::COPY, "Duplicate (Ctrl+D)").clicked() {
             self.duplicate();
         }
         if (anything || self.selected_link.is_some())
-            && ui.button("Delete").on_hover_text("Del").clicked()
+            && icons::button(ui, true, icons::TRASH, "Delete (Del)").clicked()
         {
             self.delete_selected();
         }
@@ -1288,7 +1346,7 @@ impl App {
         let Some(lamp) = &mut self.board.lamp else {
             return;
         };
-        let label = egui::RichText::new("Light").color(readable_on(lamp.color));
+        let label = icons::colored(ui, icons::SUN, "Light", readable_on(lamp.color));
         let mut placed = false;
         menu(ui, Button::new(label).fill(lamp.color), |ui| {
             if color_wheel::show(ui, &mut lamp.color, &LIGHT_COLORS) {
@@ -1336,7 +1394,7 @@ impl App {
             _ => None,
         });
         let mut picked = selected.last().unwrap_or(self.note_color);
-        if !color_wheel::button(ui, "Notes", &mut picked, &NOTE_COLORS) {
+        if !color_wheel::button(ui, (icons::NOTE, "Notes"), &mut picked, &NOTE_COLORS) {
             return;
         }
         self.note_color = picked;
@@ -1435,7 +1493,8 @@ impl App {
     }
 
     fn board_menu(&mut self, ui: &mut Ui) {
-        menu(ui, Button::new("Board"), |ui| {
+        let label = icons::label(ui, icons::CHALKBOARD, "Board");
+        menu(ui, Button::new(label), |ui| {
             for (name, color, material) in BOARDS {
                 let current = (self.board.color, self.board.material) == (color, material);
                 if ui.selectable_label(current, name).clicked() {
@@ -1489,7 +1548,7 @@ impl App {
         let before = (color, size);
 
         if restyle || matches!(self.tool, Tool::Pen | Tool::Text) {
-            color_wheel::button(ui, "Colour", &mut color, &PEN_COLORS);
+            color_wheel::button(ui, (icons::PALETTE, "Colour"), &mut color, &PEN_COLORS);
         }
         match self.tool {
             Tool::Pen => {
@@ -1505,7 +1564,7 @@ impl App {
                 ui.add(egui::Slider::new(&mut size, 10.0..=120.0).text("Size"));
             }
             Tool::Stamp => self.stamp_options(ui),
-            Tool::Select | Tool::Area => {}
+            Tool::Select | Tool::Area | Tool::Dropper => {}
         }
 
         if (color, size) == before {
@@ -2142,7 +2201,14 @@ impl App {
         if response.clicked() || response.drag_started() {
             self.asking = false;
         }
-        if drawing {
+        if self.tool == Tool::Dropper {
+            if response.clicked()
+                && let Some(p) = pointer
+                && let Some(color) = self.color_at(p, hidden)
+            {
+                self.drop_color(color);
+            }
+        } else if drawing {
             // Clicks were handled by the pen or eraser.
         } else if pointer.is_some_and(|p| self.lamp_at(p).or(self.duck_at(p)).is_some()) {
             // The lamp is only for dragging, and `squeeze_duck` does the squeezing.
@@ -2263,6 +2329,7 @@ impl App {
                 Drag::String { .. } | Drag::Select { .. } => CursorIcon::Crosshair,
                 Drag::Frame { sides, .. } => resize_cursor(*sides),
                 Drag::Draw { .. } | Drag::Erase { .. } => CursorIcon::None,
+                Drag::None if self.tool == Tool::Dropper => CursorIcon::Crosshair,
                 Drag::None if self.tray_item_at(p).is_some() => CursorIcon::PointingHand,
                 Drag::None if drawing || self.tool == Tool::Stamp => CursorIcon::None,
                 Drag::None if self.tool == Tool::Text => CursorIcon::Text,
@@ -2665,6 +2732,7 @@ impl App {
                     painter.circle_stroke(p, r, Stroke::new(1.0, Color32::WHITE));
                 }
                 Drag::None if self.tool == Tool::Stamp => self.paint_loaded(painter, p),
+                Drag::None if self.tool == Tool::Dropper => self.paint_dropper(painter, p, hidden),
                 Drag::String { from } => {
                     self.paint_loose_string(painter, from);
                 }

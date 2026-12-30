@@ -50,7 +50,7 @@ pub(super) const FONT: f32 = 0.46;
 pub(super) struct Loaded {
     symbol: Symbol,
     text: String,
-    color: Color32,
+    pub(super) color: Color32,
 }
 
 impl Default for Loaded {
@@ -337,7 +337,8 @@ impl App {
         let mut picked = None;
         menu(
             ui,
-            Button::new("Stamps").selected(self.tool == Tool::Stamp),
+            Button::new(icons::label(ui, icons::STAMP, "Stamps"))
+                .selected(self.tool == Tool::Stamp),
             |ui| {
                 ui.set_width(330.0);
                 egui::Grid::new("words")
@@ -386,7 +387,12 @@ impl App {
     }
 
     pub(super) fn stamp_options(&mut self, ui: &mut Ui) {
-        color_wheel::button(ui, "Colour", &mut self.loaded.color, &COLORS);
+        color_wheel::button(
+            ui,
+            (icons::PALETTE, "Colour"),
+            &mut self.loaded.color,
+            &COLORS,
+        );
         if self.loaded.symbol == Symbol::Words {
             let field = egui::TextEdit::singleline(&mut self.loaded.text)
                 .hint_text("Words")

@@ -491,8 +491,8 @@ impl App {
         let ctx = ui.ctx().clone();
         let mut new_status = status;
         let label = match status {
-            Some(s) => egui::RichText::new(s.name()).color(Color32::WHITE),
-            None => egui::RichText::new("Status"),
+            Some(s) => icons::colored(ui, icons::FLAG, s.name(), Color32::WHITE),
+            None => icons::label(ui, icons::FLAG, "Status"),
         };
         let mut button = Button::new(label);
         if let Some(status) = status {
@@ -523,6 +523,7 @@ impl App {
         let today = self.today;
         let mut new_due = due;
         let label = due.map_or("Due date".to_owned(), |d| planning::due_text(d, today));
+        let label = icons::label(ui, icons::CALENDAR_BLANK, &label);
         menu(ui, Button::new(label), |ui| {
             if let Some(picked) = calendar(ui, due, today) {
                 new_due = picked;
@@ -540,12 +541,16 @@ impl App {
             return;
         };
         let hint = "Add tick boxes to the note. Enter adds the next one (C)";
-        if ui.button("Checklist").on_hover_text(hint).clicked() {
+        if ui
+            .button(icons::label(ui, icons::LIST_CHECKS, "Checklist"))
+            .on_hover_text(hint)
+            .clicked()
+        {
             self.make_checklist(&ctx, id);
         }
         self.link_menu(ui, id);
-        let hint = "Or select the note and drop or paste an image";
-        if ui.button("Attach image").on_hover_text(hint).clicked() {
+        let hint = "Attach an image. Or drop or paste one with the note selected";
+        if icons::button(ui, true, icons::PAPERCLIP, hint).clicked() {
             self.pick_attachments(&ctx, id);
         }
     }
@@ -555,7 +560,8 @@ impl App {
         let targets = self.board.card(id).map_or(vec![], |c| c.targets.clone());
         let mut typed = std::mem::take(&mut self.link_text);
         let (mut add, mut choose, mut remove) = (false, false, None);
-        menu(ui, Button::new("Link"), |ui| {
+        let label = icons::label(ui, icons::LINK, "Link");
+        menu(ui, Button::new(label), |ui| {
             ui.set_width(300.0);
             for (i, target) in targets.iter().enumerate() {
                 ui.horizontal(|ui| {
@@ -614,10 +620,10 @@ fn calendar(ui: &mut Ui, due: Option<NaiveDate>, today: NaiveDate) -> Option<Opt
     let first = shown.with_day(1).unwrap_or(shown);
     let mut turned = None;
     ui.horizontal(|ui| {
-        if ui.button("<").clicked() {
+        if icons::button(ui, true, icons::CARET_LEFT, "Previous month").clicked() {
             turned = first.checked_sub_months(Months::new(1));
         }
-        if ui.button(">").clicked() {
+        if icons::button(ui, true, icons::CARET_RIGHT, "Next month").clicked() {
             turned = first.checked_add_months(Months::new(1));
         }
         ui.strong(first.format("%B %Y").to_string());

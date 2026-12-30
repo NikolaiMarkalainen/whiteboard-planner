@@ -20,7 +20,11 @@ impl Harness {
 
     fn filmed(camera: Option<crate::picture::Camera>) -> Self {
         let mut h = Self {
-            ctx: egui::Context::default(),
+            ctx: {
+                let ctx = egui::Context::default();
+                crate::icons::install(&ctx);
+                ctx
+            },
             app: App::default(),
             time: 0.0,
             modifiers: Modifiers::NONE,
@@ -265,6 +269,59 @@ fn notes_wait_until_what_blocks_them_is_done() {
     h.app.board.card_mut(a).unwrap().status = Some(planning::Status::Done);
     h.app.board.card_mut(c).unwrap().text = "[x] One\n[x] Two".into();
     assert_eq!(waiting(&h, b), []);
+}
+
+#[test]
+fn eyedropper_picks_up_colours_for_the_pen_or_the_selection() {
+    let mut h = Harness::new();
+    let mut pixels = vec![Color32::RED; 8 * 4];
+    for (i, pixel) in pixels.iter_mut().enumerate() {
+        if i % 8 >= 4 {
+            *pixel = Color32::from_rgb(10, 20, 250);
+        }
+    }
+    let png = photo::encode_png(&egui::ColorImage::new([8, 4], pixels)).unwrap();
+    let at = h.app.view.to_world(pos2(800.0, 500.0));
+    h.app.add_image(png, at).unwrap();
+    let photo = h
+        .app
+        .view
+        .rect(photo_rect(h.app.board.cards.last().unwrap()));
+    let id = h.note(pos2(300.0, 300.0), "Note");
+    h.app.clear_selection();
+
+    // For the pen: the exact pixel of a photo, and then the pen is ready.
+    h.key(Key::I, Modifiers::NONE);
+    h.single_click(photo.lerp_inside(vec2(0.8, 0.5)));
+    assert!(h.app.tool == Tool::Pen);
+    assert_eq!(h.app.pen_color(), Color32::from_rgb(10, 20, 250));
+    // From empty board, for the text tool, which stays in hand.
+    h.key(Key::T, Modifiers::NONE);
+    h.key(Key::I, Modifiers::NONE);
+    h.single_click(pos2(560.0, 650.0));
+    assert!(h.app.tool == Tool::Text);
+    assert_eq!(h.app.pen_color(), h.app.board.color);
+    // For the selected note, without selecting what was clicked.
+    h.key(Key::V, Modifiers::NONE);
+    h.app.select_only(id);
+    h.key(Key::I, Modifiers::NONE);
+    h.single_click(photo.lerp_inside(vec2(0.2, 0.5)));
+    let color = Color32::RED;
+    assert_eq!(
+        h.app.board.card(id).unwrap().content,
+        Content::Note { color }
+    );
+    assert!(h.app.tool == Tool::Select && h.app.selection.contains(&id));
+    // Escape leaves everything as it was.
+    h.key(Key::I, Modifiers::NONE);
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(h.app.tool == Tool::Select);
+}
+
+#[test]
+fn the_window_has_an_icon() {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"));
+    assert_eq!(icon.unwrap().width, 256);
 }
 
 #[test]
@@ -1168,17 +1225,26 @@ fn draw_menus() {
         let mut found = None;
         for shape in &h.shapes {
             if let Shape::Text(text) = &shape.shape
-                && text.galley.text() == name
+                && text.galley.text().ends_with(name)
             {
                 found = Some(text.visual_bounding_rect().center());
             }
         }
         h.single_click(found.unwrap_or_else(|| panic!("no {name}")));
     };
-    for name in ["Stamps", "Status", "Due date", "Link", "Export"] {
+    for name in [
+        "Stamps",
+        "Status",
+        "Due date",
+        "Link",
+        crate::icons::EXPORT,
+        "Pick colour",
+        "Pen",
+    ] {
         let (mut h, _) = fresh();
         press(&mut h, name);
-        h.shoot(&Path::new(&dir).join(format!("{name}.png")));
+        let file = if name.is_ascii() { name } else { "Export" };
+        h.shoot(&Path::new(&dir).join(format!("{file}.png")));
     }
     let (mut h, id) = fresh();
     h.app.board.card_mut(id).unwrap().status = Some(planning::Status::Doing);

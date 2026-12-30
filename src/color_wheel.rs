@@ -1,6 +1,7 @@
 //! The colour picker used everywhere: presets, a wheel with a draggable dot, and a
 //! brightness bar.
 
+use crate::icons;
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Id, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke,
     Ui, Vec2, pos2, vec2,
@@ -174,8 +175,13 @@ fn paint_handle(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
 }
 
 /// A toolbar button in the current colour that opens the picker.
-pub fn button(ui: &mut Ui, label: &str, color: &mut Color32, presets: &[Color32]) -> bool {
-    let text = egui::RichText::new(label).color(readable_on(*color));
+pub fn button(
+    ui: &mut Ui,
+    (icon, label): (&str, &str),
+    color: &mut Color32,
+    presets: &[Color32],
+) -> bool {
+    let text = icons::colored(ui, icon, label, readable_on(*color));
     let mut changed = false;
     menu(ui, egui::Button::new(text).fill(*color), |ui| {
         changed = show(ui, color, presets);
@@ -184,11 +190,11 @@ pub fn button(ui: &mut Ui, label: &str, color: &mut Color32, presets: &[Color32]
 }
 
 /// A toolbar menu that stays open while you pick things in it.
-pub fn menu(ui: &mut Ui, button: egui::Button<'_>, add: impl FnOnce(&mut Ui)) {
+pub fn menu(ui: &mut Ui, button: egui::Button<'_>, add: impl FnOnce(&mut Ui)) -> egui::Response {
     use egui::containers::menu::{MenuButton, MenuConfig};
     let close = egui::PopupCloseBehavior::CloseOnClickOutside;
     let config = MenuConfig::new().close_behavior(close);
-    MenuButton::from_button(button).config(config).ui(ui, add);
+    MenuButton::from_button(button).config(config).ui(ui, add).0
 }
 
 pub const INK: Color32 = Color32::from_rgb(35, 32, 28);

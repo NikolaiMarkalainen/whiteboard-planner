@@ -90,13 +90,15 @@ impl App {
                             }
                         };
                         ui.add_sized([92.0, 18.0], egui::Label::new(count));
-                        if ui.button("<").on_hover_text("Shift+Enter").clicked() {
+                        if icons::button(ui, true, icons::CARET_LEFT, "Previous (Shift+Enter)")
+                            .clicked()
+                        {
                             step = -1;
                         }
-                        if ui.button(">").on_hover_text("Enter").clicked() {
+                        if icons::button(ui, true, icons::CARET_RIGHT, "Next (Enter)").clicked() {
                             step = 1;
                         }
-                        close = ui.button("Close").on_hover_text("Esc").clicked();
+                        close = icons::button(ui, true, icons::X, "Close (Esc)").clicked();
                     });
                 });
             });

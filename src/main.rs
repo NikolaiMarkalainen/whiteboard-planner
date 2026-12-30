@@ -6,6 +6,7 @@ mod claude;
 mod color_wheel;
 mod duck;
 mod export;
+mod icons;
 mod links;
 mod photo;
 mod physics;
@@ -24,6 +25,8 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(window_icon())
+            .with_app_id("whiteboard-planner")
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([640.0, 400.0]),
         ..Default::default()
@@ -33,6 +36,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             cc.egui_ctx.set_theme(egui::Theme::Dark);
+            icons::install(&cc.egui_ctx);
             let mut app = app::App::default();
             app.restore(cc.storage);
             if let Some(path) = args.into_iter().next() {
@@ -41,6 +45,11 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+fn window_icon() -> egui::IconData {
+    // Without one, the window simply keeps the default icon.
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default()
 }
 
 /// `whiteboard-planner export case.board out-folder` (or `out.png`, or `out.pdf`): works

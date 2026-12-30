@@ -121,7 +121,7 @@ impl App {
             return;
         };
         let presets = if area { &NOTE_COLORS } else { &stamps::COLORS };
-        if color_wheel::button(ui, "Colour", &mut color, presets) {
+        if color_wheel::button(ui, (icons::PALETTE, "Colour"), &mut color, presets) {
             for card in &mut self.board.cards {
                 if self.selection.contains(&card.id)
                     && let Content::Area { color: c } | Content::Stamp { color: c, .. } =

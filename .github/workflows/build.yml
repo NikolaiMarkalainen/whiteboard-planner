@@ -74,7 +74,7 @@ jobs:
         run: |
           name=whiteboard-planner-${{ matrix.name }}
           mkdir -p "dist/$name"
-          cp "target/release/${{ matrix.exe }}" README.md "dist/$name/"
+          cp "target/release/${{ matrix.exe }}" README.md assets/phosphor-license.txt "dist/$name/"
           cd dist
           if [ "$RUNNER_OS" = Windows ]; then
             7z a "$name.zip" "$name"

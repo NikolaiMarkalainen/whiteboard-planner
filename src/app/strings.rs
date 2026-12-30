@@ -164,7 +164,12 @@ impl App {
             Some(link) => link.color.unwrap_or(STRING),
             None => self.thread_color(),
         };
-        if color_wheel::button(ui, "Thread", &mut color, &STRING_COLORS) {
+        if color_wheel::button(
+            ui,
+            (icons::LINE_SEGMENT, "Thread"),
+            &mut color,
+            &STRING_COLORS,
+        ) {
             self.set_thread_color(color);
         }
     }
@@ -192,7 +197,7 @@ impl App {
         });
 
         if ui
-            .button("Turn around")
+            .button(icons::label(ui, icons::ARROWS_LEFT_RIGHT, "Turn around"))
             .on_hover_text("Point the arrow the other way")
             .clicked()
         {

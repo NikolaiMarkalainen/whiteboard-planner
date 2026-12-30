@@ -186,12 +186,12 @@ impl App {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_width(430.0_f32.min(canvas.width() - 60.0));
                     ui.horizontal(|ui| {
-                        for (kind, name, hint) in [
-                            (Kind::Report, "Status report", "What is late, going on and done"),
-                            (Kind::Document, "Document", "All the words, with areas as chapters"),
-                            (Kind::ForAi, "Ask an AI", "The whole board with a question, to paste into Claude or another AI"),
+                        for (kind, icon, name, hint) in [
+                            (Kind::Report, icons::CHART_BAR, "Status report", "What is late, going on and done"),
+                            (Kind::Document, icons::FILE_TEXT, "Document", "All the words, with areas as chapters"),
+                            (Kind::ForAi, icons::SPARKLE, "Ask an AI", "The whole board with a question, to paste into Claude or another AI"),
                         ] {
-                            ui.selectable_value(&mut write.kind, kind, name)
+                            ui.selectable_value(&mut write.kind, kind, icons::label(ui, icon, name))
                                 .on_hover_text(hint);
                         }
                     });
@@ -240,34 +240,36 @@ impl App {
                         });
                     ui.horizontal(|ui| {
                         let label = if write.copied { "Copied" } else { "Copy" };
-                        if ui.button(label).clicked() {
+                        if ui.button(icons::label(ui, icons::COPY, label)).clicked() {
                             ctx.copy_text(answer.as_ref().unwrap_or(&write.text).clone());
                             write.copied = true;
                         }
                         let hint = "Makes a note of each point, tied to the note it is about";
                         if useful {
-                            place = ui.button("Add as notes").on_hover_text(hint).clicked();
+                            place = ui.button(icons::label(ui, icons::NOTE, "Add as notes")).on_hover_text(hint).clicked();
                         }
                         if answered {
-                            if ui.button("Ask again").clicked() {
+                            if ui.button(icons::label(ui, icons::ARROW_COUNTER_CLOCKWISE, "Ask again")).clicked() {
                                 write.answer = None;
                                 write.copied = false;
                             }
                         } else if write.asking.is_some() {
-                            if ui.button("Stop").clicked() {
+                            if ui.button(icons::label(ui, icons::STOP, "Stop")).clicked() {
                                 write.asking = None;
                             }
                             ui.spinner();
                         } else if write.kind == Kind::ForAi {
                             let hint = "Sends the text above to Claude through Claude Code on this computer, using your own account";
-                            ask = ui.button("Ask Claude").on_hover_text(hint).clicked();
+                            ask = ui.button(icons::label(ui, icons::SPARKLE, "Ask Claude")).on_hover_text(hint).clicked();
                         }
                         close = ui.button("Close").on_hover_text("Esc").clicked();
+                        if !answered {
                         ui.weak(match selected {
                             0 => "From the whole board".into(),
                             1 => "From the selected card".into(),
                             n => format!("From the {n} selected cards"),
                         });
+                        }
                     });
                 });
             });
