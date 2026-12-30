@@ -1393,6 +1393,19 @@ fn draw_menus() {
     h.frame(vec![]);
     h.shoot(&Path::new(&dir).join("Clear notes.png"));
     let (mut h, _) = fresh();
+    for (i, color) in NOTE_COLORS.into_iter().enumerate() {
+        let at = pos2(
+            130.0 + 200.0 * (i % 5) as f32,
+            170.0 + 190.0 * (i / 5) as f32,
+        );
+        let at = h.app.view.to_world(at);
+        let content = Content::Note { color };
+        h.app
+            .add_card(at, vec2(170.0, 160.0), "Plan the heist".into(), content);
+    }
+    h.app.clear_selection();
+    h.shoot(&Path::new(&dir).join("Colours.png"));
+    let (mut h, _) = fresh();
     let white = Color32::from_rgb(245, 243, 236);
     for (i, (color, background)) in [
         (stamps::COLORS[0], Some(crate::board::PAPER)),

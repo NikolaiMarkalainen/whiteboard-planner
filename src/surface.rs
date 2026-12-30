@@ -198,15 +198,16 @@ pub fn paint_note(
     paint_shadow(painter, rect, zoom, lifted, light);
     let paper = Color32::from_rgb(248, 247, 244).lerp_to_gamma(color, 0.10);
     painter.rect_filled(rect, 1.5 * zoom, paper);
+    let color = color.lerp_to_gamma(Color32::BLACK, 0.12);
     let band = rect.with_max_y(rect.min.y + NOTE_BAND * zoom);
-    painter.rect_filled(band, 1.5 * zoom, color.lerp_to_gamma(Color32::BLACK, 0.12));
-    let edge = Stroke::new(1.0, Color32::from_black_alpha(26));
+    painter.rect_filled(band, 1.5 * zoom, color);
+    let edge = Stroke::new((2.0 * zoom).max(1.0), color);
     painter.rect_stroke(rect, 1.5 * zoom, edge, egui::StrokeKind::Inside);
 }
 
 /// A note without paper: a coloured line, and just enough of an edge to find it by.
 pub fn paint_clear_note(painter: &Painter, rect: Rect, color: Color32, zoom: f32) {
-    let edge = Stroke::new((1.2 * zoom).clamp(0.6, 2.0), color.gamma_multiply(0.45));
+    let edge = Stroke::new((1.2 * zoom).clamp(0.6, 2.0), color.gamma_multiply(0.8));
     painter.rect_stroke(rect, 1.5 * zoom, edge, egui::StrokeKind::Inside);
     let band = rect.with_max_y(rect.min.y + NOTE_BAND * zoom);
     painter.rect_filled(band, 1.5 * zoom, color);
