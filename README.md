@@ -3,6 +3,10 @@
 A native desktop pinboard for planning projects: notes and photos on an endless
 board, tied together with string. Written in Rust with [egui](https://github.com/emilk/egui).
 
+**[Download the latest version](https://github.com/NikolaiMarkalainen/whiteboard-planner/releases/latest)**
+for Windows (`.zip`) or Linux (`.tar.gz`). Unpack it and start `whiteboard-planner`; there
+is nothing to install.
+
 ```bash
 cargo run --release
 ```
