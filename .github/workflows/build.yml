@@ -99,6 +99,8 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+          # Or the Windows zip arrives unpacked.
+          skip-decompress: true
 
       - name: Publish the release
         env:
