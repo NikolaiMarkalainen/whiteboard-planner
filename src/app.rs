@@ -1089,7 +1089,7 @@ impl App {
             self.toggle_duck();
         } else if pressed(Modifiers::NONE, Key::M) {
             self.tool = Tool::Area;
-        } else if pressed(Modifiers::NONE, Key::P) {
+        } else if pressed(Modifiers::NONE, Key::B) {
             self.tool = Tool::Pen;
         } else if pressed(Modifiers::NONE, Key::T) {
             self.tool = Tool::Text;
@@ -1116,7 +1116,7 @@ impl App {
         {
             self.make_checklist(ctx, id);
             self.swallow_typing(ctx);
-        } else if pressed(Modifiers::NONE, Key::B)
+        } else if pressed(Modifiers::NONE, Key::G)
             && let Some(id) = self.single_selection()
         {
             self.add_branch(id);
@@ -1314,7 +1314,7 @@ impl App {
                 Tool::Pen,
                 icons::PENCIL_SIMPLE,
                 "Pen",
-                "Draw on the board (P)",
+                "Draw on the board (B)",
             ),
             (
                 Tool::Text,
@@ -1356,7 +1356,7 @@ impl App {
         if let Some(id) = self.single_selection() {
             if ui
                 .button(icons::label(ui, icons::TREE_STRUCTURE, "Add branch"))
-                .on_hover_text("B")
+                .on_hover_text("Add a note tied to this one (G)")
                 .clicked()
             {
                 self.add_branch(id);

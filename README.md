@@ -34,9 +34,9 @@ cargo run --release
 | Show what waits for what | Write "blocks" on the string from the first note to the second, or "needs" the other way round. The waiting note is dimmed until the first is done |
 | Change the thread colour | "Thread" in the toolbar, for all strings, or only the one you clicked |
 | Make the strings swing | Click empty board near them, or move a card |
-| Add a branch | Select a card and press `B` |
+| Add a branch | Select a card and press `G` |
 | Move a whole branch | Ctrl+drag its top card |
-| Draw | `P`, then drag; pick colour and width in the toolbar |
+| Draw | `B`, then drag; pick colour and width in the toolbar |
 | Write on the board | `T`, then click |
 | Erase drawings | `E`, then drag |
 | Pick up a marker | Click one on the tray (whiteboard and chalkboard) |

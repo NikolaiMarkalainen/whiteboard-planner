@@ -6,7 +6,7 @@ use super::*;
 const TOOLS: [(&str, &str); 7] = [
     ("V", "Select"),
     ("M", "Select area"),
-    ("P", "Pen"),
+    ("B", "Pen"),
     ("T", "Text"),
     ("E", "Eraser"),
     ("K", "Stamps"),
@@ -23,7 +23,7 @@ const BOARD: [(&str, &str); 6] = [
 const NOTE: [(&str, &str); 5] = [
     ("S", "Next status"),
     ("C", "Checklist"),
-    ("B", "Add a branch"),
+    ("G", "Add a branch"),
     ("Ctrl+D", "Duplicate"),
     ("Del", "Delete"),
 ];

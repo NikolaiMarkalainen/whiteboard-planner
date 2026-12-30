@@ -368,7 +368,7 @@ fn every_tool_has_a_key() {
     let mut h = Harness::new();
     for (key, tool) in [
         (Key::M, Tool::Area),
-        (Key::P, Tool::Pen),
+        (Key::B, Tool::Pen),
         (Key::T, Tool::Text),
         (Key::E, Tool::Eraser),
         (Key::K, Tool::Stamp),
@@ -381,7 +381,7 @@ fn every_tool_has_a_key() {
     h.key(Key::F1, Modifiers::NONE);
     assert!(h.app.show_keys);
     // Keys do nothing to the board behind the list.
-    h.key(Key::P, Modifiers::NONE);
+    h.key(Key::B, Modifiers::NONE);
     assert!(h.app.tool == Tool::Select);
     h.key(Key::F1, Modifiers::NONE);
     assert!(!h.app.show_keys);
@@ -446,7 +446,7 @@ fn branch_shortcut_and_moving_a_branch() {
     let mut h = Harness::new();
     let a = h.note(pos2(400.0, 200.0), "Root");
     h.single_click(pos2(400.0, 200.0));
-    h.key(Key::B, Modifiers::NONE);
+    h.key(Key::G, Modifiers::NONE);
     h.key(Key::Escape, Modifiers::NONE);
     let child = h.app.board.links[0].to;
     let before = h.app.board.card(child).unwrap().pos;
@@ -594,7 +594,7 @@ fn notes_and_drawings_move_together() {
     let mut h = Harness::new();
     let near = h.note(pos2(400.0, 300.0), "Near");
     let far = h.note(pos2(900.0, 300.0), "Far");
-    h.key(Key::P, Modifiers::NONE);
+    h.key(Key::B, Modifiers::NONE);
     h.drag(pos2(300.0, 460.0), pos2(500.0, 460.0));
     h.key(Key::M, Modifiers::NONE);
     h.drag(pos2(250.0, 190.0), pos2(560.0, 520.0));
@@ -739,7 +739,7 @@ fn zoom_keeps_the_point_under_the_cursor() {
 #[test]
 fn pen_draws_and_eraser_rubs_out() {
     let mut h = Harness::new();
-    h.key(Key::P, Modifiers::NONE);
+    h.key(Key::B, Modifiers::NONE);
     h.drag(pos2(300.0, 300.0), pos2(500.0, 300.0));
     h.single_click(pos2(600.0, 400.0));
     assert_eq!(h.app.board.ink.len(), 2);
