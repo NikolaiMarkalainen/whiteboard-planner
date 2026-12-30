@@ -112,7 +112,7 @@ Every push to `main` is tested and built for Windows and Linux; the results are 
 commit, and push a matching tag:
 
 ```bash
-git tag v0.2.0 && git push origin v0.2.0
+git tag v0.2.1 && git push origin v0.2.1
 ```
 
 The Linux build needs Ubuntu 22.04 or a similarly recent system.
