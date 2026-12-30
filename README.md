@@ -95,6 +95,16 @@ The same works from a terminal, without opening a window:
 cargo run -- export case.board case-export
 ```
 
+## Updates
+
+The app looks for a new version on GitHub when it starts. If there is one, "Update to ..."
+lights up in the bottom right corner: click it, then "Download and install". The download is
+checked against the checksum GitHub publishes, and the new version is used from the next
+start on, or right away with "Restart now". The version button there can also look for updates at any time,
+or stop looking at the start. From a terminal, `whiteboard-planner update` does the same.
+
+Version 0.1.1 and older can't update themselves; download a newer one once.
+
 ## Downloads and releases
 
 Every push to `main` is tested and built for Windows and Linux; the results are under

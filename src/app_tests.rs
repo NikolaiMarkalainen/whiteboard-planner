@@ -260,7 +260,7 @@ fn notes_wait_until_what_blocks_them_is_done() {
     let waiting = |h: &Harness, id| -> Vec<CardId> {
         h.app.board.blockers(id).iter().map(|c| c.id).collect()
     };
-    assert_eq!(waiting(&h, b), []);
+    assert!(waiting(&h, b).is_empty());
     h.app.board.links[0].label = "Blocks ".into();
     h.app.board.links[1].label = "needs".into();
     assert_eq!(waiting(&h, b), [a, c]);
@@ -268,7 +268,7 @@ fn notes_wait_until_what_blocks_them_is_done() {
     h.frame(vec![]);
     h.app.board.card_mut(a).unwrap().status = Some(planning::Status::Done);
     h.app.board.card_mut(c).unwrap().text = "[x] One\n[x] Two".into();
-    assert_eq!(waiting(&h, b), []);
+    assert!(waiting(&h, b).is_empty());
 }
 
 #[test]
@@ -322,6 +322,22 @@ fn eyedropper_picks_up_colours_for_the_pen_or_the_selection() {
 fn the_window_has_an_icon() {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"));
     assert_eq!(icon.unwrap().width, 256);
+}
+
+#[test]
+fn restarting_for_an_update_asks_about_unsaved_work() {
+    let mut h = Harness::new();
+    h.app.updates = updates::Updates::found(crate::update::tests::release([99, 0, 0]));
+    h.note(pos2(300.0, 200.0), "Unsaved");
+    h.frame(vec![]);
+    let ctx = h.ctx.clone();
+    h.app.try_leave(&ctx, Leave::Restart);
+    assert!(h.app.confirm == Some(Leave::Restart) && !h.app.quitting);
+    // What was found stays known on another board.
+    h.app.replace_board(Board::default(), None);
+    h.frame(vec![]);
+    h.app.try_leave(&ctx, Leave::Restart);
+    assert!(h.app.quitting);
 }
 
 #[test]
@@ -1246,6 +1262,12 @@ fn draw_menus() {
         let file = if name.is_ascii() { name } else { "Export" };
         h.shoot(&Path::new(&dir).join(format!("{file}.png")));
     }
+    let (mut h, _) = fresh();
+    h.app.updates = updates::Updates::found(crate::update::tests::release([99, 0, 0]));
+    h.frame(vec![]);
+    h.frame(vec![]);
+    press(&mut h, "Update to 99.0.0");
+    h.shoot(&Path::new(&dir).join("Update.png"));
     let (mut h, id) = fresh();
     h.app.board.card_mut(id).unwrap().status = Some(planning::Status::Doing);
     h.single_click(pos2(900.0, 560.0));

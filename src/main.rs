@@ -14,6 +14,7 @@ mod picture;
 mod planning;
 mod sound;
 mod surface;
+mod update;
 mod writing;
 
 use eframe::egui;
@@ -23,6 +24,18 @@ fn main() -> eframe::Result {
     if args.first().is_some_and(|a| a == "export") {
         std::process::exit(export_command(&args[1..]));
     }
+    if args.first().is_some_and(|a| a == "update") {
+        match update::command() {
+            Ok(done) => println!("{done}"),
+            Err(problem) => {
+                eprintln!("{problem}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+    update::program();
+    update::clean_up();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_icon(window_icon())
@@ -39,6 +52,10 @@ fn main() -> eframe::Result {
             icons::install(&cc.egui_ctx);
             let mut app = app::App::default();
             app.restore(cc.storage);
+            // Builds made while developing would only find themselves outdated.
+            if !cfg!(debug_assertions) {
+                app.check_at_start(&cc.egui_ctx);
+            }
             if let Some(path) = args.into_iter().next() {
                 app.open(path.into());
             }

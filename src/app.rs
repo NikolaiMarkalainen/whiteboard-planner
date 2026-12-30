@@ -8,6 +8,7 @@ mod notes;
 mod search;
 mod stamps;
 mod strings;
+mod updates;
 mod write;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -202,6 +203,8 @@ enum Leave {
     New,
     Open,
     Quit,
+    /// Quit, and start the new version.
+    Restart,
 }
 
 enum Picked {
@@ -280,6 +283,7 @@ pub struct App {
     /// For the first string on a board; later ones match those already there.
     string_color: Color32,
     clip: clipboard::Clip,
+    updates: updates::Updates,
     /// Only while the search bar is open.
     search: Option<search::Search>,
     flight: Option<search::Flight>,
@@ -349,6 +353,7 @@ impl Default for App {
             area_color: NOTE_COLORS[2],
             string_color: strings::STRING,
             clip: Default::default(),
+            updates: Default::default(),
             search: None,
             flight: None,
             write: None,
@@ -367,6 +372,8 @@ impl Default for App {
 
 /// Name of the setting that remembers whether the sounds are off.
 const MUTED: &str = "muted";
+/// And whether to look for updates at the start.
+const UPDATES: &str = "updates";
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -375,9 +382,14 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(MUTED, self.sounds.muted.to_string());
+        storage.set_string(UPDATES, self.updates.at_start.to_string());
     }
 
-    /// Only the window's size and place, and the setting above.
+    fn on_exit(&mut self) {
+        self.relaunch();
+    }
+
+    /// Only the window's size and place, and the settings above.
     fn persist_egui_memory(&self) -> bool {
         false
     }
@@ -389,6 +401,8 @@ impl App {
     pub fn restore(&mut self, storage: Option<&dyn eframe::Storage>) {
         let muted = storage.and_then(|s| s.get_string(MUTED));
         self.sounds.muted = muted.is_some_and(|m| m == "true");
+        let updates = storage.and_then(|s| s.get_string(UPDATES));
+        self.updates.at_start = updates.is_none_or(|u| u != "false");
     }
 
     fn dirty(&self) -> bool {
@@ -411,6 +425,7 @@ impl App {
             note_color: self.note_color,
             lamp_color: self.lamp_color,
             clip: std::mem::take(&mut self.clip),
+            updates: std::mem::take(&mut self.updates),
             loaded: std::mem::take(&mut self.loaded),
             sounds: std::mem::take(&mut self.sounds),
             asked: self.asked,
@@ -638,7 +653,10 @@ impl App {
                     Some(Picked::Open(dialog.pick_file().await?.path().to_owned()))
                 });
             }
-            Leave::Quit => {
+            Leave::Quit | Leave::Restart => {
+                if leave == Leave::Restart {
+                    self.restart();
+                }
                 self.quitting = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
@@ -938,7 +956,7 @@ impl App {
                     self.fit_requested = true;
                 }
                 ui.separator();
-                ui.label(match self.status.as_str() {
+                let words = match self.status.as_str() {
                     "" => match self.tool {
                         Tool::Select => "Scroll to move, Ctrl+scroll to zoom. Drag from a pin to tie a string, or drag the frame to resize the board.",
                         Tool::Area => "Drag a box around notes and drawings, then drag any of them to move them all. Ctrl adds to the selection.",
@@ -949,6 +967,13 @@ impl App {
                         Tool::Eraser => "Drag over drawings to rub them out. Cards and strings are safe. Esc when done.",
                     },
                     status => status,
+                };
+                let words = words.to_owned();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.update_menu(ui);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(words).truncate());
+                    });
                 });
             });
         });
