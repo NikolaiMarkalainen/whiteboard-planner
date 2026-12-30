@@ -196,9 +196,8 @@ pub fn paint_note(
     light: Light,
 ) {
     paint_shadow(painter, rect, zoom, lifted, light);
-    let paper = Color32::from_rgb(248, 247, 244).lerp_to_gamma(color, 0.10);
-    painter.rect_filled(rect, 1.5 * zoom, paper);
-    let color = color.lerp_to_gamma(Color32::BLACK, 0.12);
+    painter.rect_filled(rect, 1.5 * zoom, color);
+    let color = color.lerp_to_gamma(Color32::BLACK, 0.18);
     let band = rect.with_max_y(rect.min.y + NOTE_BAND * zoom);
     painter.rect_filled(band, 1.5 * zoom, color);
     let edge = Stroke::new((2.0 * zoom).max(1.0), color);

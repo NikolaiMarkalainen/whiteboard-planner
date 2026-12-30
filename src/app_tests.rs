@@ -407,7 +407,13 @@ fn notes_can_be_transparent() {
     press(&mut h, "Transparent");
     let note = h.app.board.cards[0].clone();
     assert!(note.clear);
-    // Readable on the dark board, and on a light one.
+    // Readable on dark paper, on the dark board, and on a light one.
+    let mut dark = note.clone();
+    dark.clear = false;
+    dark.content = Content::Note {
+        color: Color32::from_rgb(30, 40, 90),
+    };
+    assert_eq!(h.app.ink_of(&dark), CHALK);
     assert_eq!(h.app.ink_of(&note), CHALK);
     h.app.board.color = Color32::WHITE;
     assert_eq!(h.app.ink_of(&note), INK);
@@ -1393,15 +1399,19 @@ fn draw_menus() {
     h.frame(vec![]);
     h.shoot(&Path::new(&dir).join("Clear notes.png"));
     let (mut h, _) = fresh();
-    for (i, color) in NOTE_COLORS.into_iter().enumerate() {
+    let dark = [
+        Color32::from_rgb(30, 40, 90),
+        Color32::from_rgb(120, 30, 40),
+    ];
+    for (i, color) in NOTE_COLORS.into_iter().chain(dark).enumerate() {
         let at = pos2(
             130.0 + 200.0 * (i % 5) as f32,
             170.0 + 190.0 * (i / 5) as f32,
         );
         let at = h.app.view.to_world(at);
+        let text = "Plan the heist\n[x] Find a van\n[ ] Map\nhttps://a.com";
         let content = Content::Note { color };
-        h.app
-            .add_card(at, vec2(170.0, 160.0), "Plan the heist".into(), content);
+        h.app.add_card(at, vec2(170.0, 160.0), text.into(), content);
     }
     h.app.clear_selection();
     h.shoot(&Path::new(&dir).join("Colours.png"));

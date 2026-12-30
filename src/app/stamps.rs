@@ -325,7 +325,8 @@ impl App {
         let on = below.filter(|c| c.rect().contains(center));
         let seen = on.filter_map(|c| match c.content {
             Content::Note { .. } if c.clear => None,
-            Content::Note { .. } | Content::Image(_) => Some(PAPER),
+            Content::Note { color } => Some(color),
+            Content::Image(_) => Some(PAPER),
             Content::Stamp { background, .. } => background,
             Content::Text { .. } | Content::Area { .. } => None,
         });

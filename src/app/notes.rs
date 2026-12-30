@@ -171,11 +171,13 @@ fn link_color(ink: Color32) -> Color32 {
 }
 
 impl App {
-    /// The colour of a card's text. Without paper it has to suit what is behind it.
+    /// The colour of a card's text. On a note it has to suit the paper, or what is
+    /// behind it if there is none.
     pub(super) fn ink_of(&self, card: &Card) -> Color32 {
-        match card.clear && is_note(card) {
-            true => readable_on(self.behind(card)),
-            false => text_color(card),
+        match card.content {
+            Content::Note { .. } if card.clear => readable_on(self.behind(card)),
+            Content::Note { color } => readable_on(color),
+            _ => text_color(card),
         }
     }
 
@@ -321,7 +323,7 @@ impl App {
         let fade = ctx.animate_bool_with_time(id, !blockers.is_empty(), 0.6);
         let zoom = self.view.zoom;
         let rect = self.view.rect(card.rect());
-        let veil = self.board.color.gamma_multiply(0.42 * fade);
+        let veil = self.board.color.gamma_multiply(0.26 * fade);
         painter.rect_filled(rect, 1.5 * zoom, veil);
         let Some(first) = blockers.first().filter(|_| FOOTER_FONT * zoom > 3.0) else {
             return;
