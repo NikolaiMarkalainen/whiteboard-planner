@@ -349,12 +349,17 @@ fn either_lamp_can_be_grabbed_by_its_head() {
             color: Color32::WHITE,
             shadows: 1.0,
             above,
+            hidden: false,
         });
         let before = h.app.board.lamp.unwrap().pos;
         h.drag(pos2(605.0, 402.0), pos2(705.0, 452.0));
         let moved = h.app.board.lamp.unwrap().pos - before;
         assert!((moved - vec2(100.0, 50.0)).length() < 1.0, "{moved:?}");
         assert!(h.app.lamp_at(pos2(300.0, 200.0)).is_none());
+        // Hidden, it is not in the way of what is under it.
+        assert!(h.app.lamp_at(pos2(705.0, 452.0)).is_some());
+        h.app.board.lamp.as_mut().unwrap().hidden = true;
+        assert!(h.app.lamp_at(pos2(705.0, 452.0)).is_none());
     }
 }
 
@@ -1289,6 +1294,7 @@ fn draw_menus() {
     for above in [true, false] {
         let (mut h, _) = fresh();
         h.app.lamp_above = above;
+        h.app.lamp_hidden = above;
         h.key(Key::L, Modifiers::NONE);
         assert_eq!(h.app.board.lamp.map(|l| l.above), Some(above));
         if above {

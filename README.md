@@ -41,7 +41,7 @@ cargo run --release
 | Pick up a marker | Click one on the tray (whiteboard and chalkboard) |
 | Back to selecting | `V` or `Esc` |
 | Board colour and texture | "Board" in the toolbar |
-| Light the board with a lamp | `L`, or the lamp in the toolbar; drag its head to move it, and pick its colour, look (a desk lamp, or a round shade seen from above), direction and shadow length under "Light" |
+| Light the board with a lamp | `L`, or the lamp in the toolbar; drag its head to move it, and pick its colour, look (a desk lamp, a round shade seen from above, or hidden with only its light left), direction and shadow length under "Light" |
 | Rubber duck | `Q` or the bird in the toolbar; click it when you are stuck and it asks you a question, hold the mouse on it to squeeze it, drag it anywhere (it hops onto the top or bottom edge of the frame when close), right-drag to turn it. Left alone, it falls asleep |
 | Sounds on or off | The speaker in the toolbar |
 | Expand the board | The outward arrows in the toolbar, drag any side of the frame, or just put something past the edge |

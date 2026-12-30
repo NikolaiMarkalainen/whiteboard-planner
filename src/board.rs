@@ -400,6 +400,8 @@ pub struct Lamp {
     pub shadows: f32,
     /// Looks like a round shade seen from above, and not like a desk lamp.
     pub above: bool,
+    /// Only its light and shadows are there, so it covers nothing.
+    pub hidden: bool,
 }
 
 impl Default for Board {
@@ -671,11 +673,14 @@ impl Board {
             color,
             shadows,
             above,
+            hidden,
         }) = self.lamp
         {
+            // Together in one number, which version 0.2.0 can read as well.
+            let look = u8::from(above) + 2 * u8::from(hidden);
             tx.execute(
                 "INSERT INTO lamp VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![pos.x, pos.y, pack(color), shadows, above],
+                params![pos.x, pos.y, pack(color), shadows, look],
             )?;
         }
         for l in &self.links {
@@ -833,11 +838,13 @@ impl Board {
             let mut query = db.prepare(&query)?;
             let mut rows = query.query([])?;
             if let Some(r) = rows.next()? {
+                let look: u8 = r.get(4)?;
                 board.lamp = Some(Lamp {
                     pos: pos2(r.get(0)?, r.get(1)?),
                     color: unpack(r.get(2)?),
                     shadows: r.get(3)?,
-                    above: r.get(4)?,
+                    above: look & 1 != 0,
+                    hidden: look & 2 != 0,
                 });
             }
         }
@@ -958,6 +965,7 @@ mod tests {
             color: Color32::from_rgb(9, 80, 255),
             shadows: 1.5,
             above: true,
+            hidden: true,
         });
         b.cards[1].attachments = vec![Arc::new(vec![9]), Arc::new(vec![8, 7])];
         b.cards[2].content = Content::Text {
@@ -989,6 +997,7 @@ mod tests {
             color: Color32::WHITE,
             shadows: 1.0,
             above: false,
+            hidden: false,
         });
         b.save(&path).unwrap();
         let db = Connection::open(&path).unwrap();
