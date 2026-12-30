@@ -20,8 +20,12 @@ const APPLICATION_ID: i32 = 0x5742_504C;
 /// and lets notes be any colour. 5: adds the duck.
 /// 6: the duck can be anywhere, and turned.
 /// 7: adds status, due dates and links on notes, labels and colours on strings, named
-/// areas and stamps. 8: the lamp can be seen from above.
-const FORMAT_VERSION: i32 = 8;
+/// areas and stamps. 8: the lamp can be seen from above. 9: stamps have a background,
+/// and notes can be without one.
+const FORMAT_VERSION: i32 = 9;
+
+/// What stamps with words are printed on, unless it is changed.
+pub const PAPER: Color32 = Color32::from_rgb(246, 245, 241);
 
 /// White border around a photo, and the strip under it for the caption.
 pub const PHOTO_BORDER: f32 = 8.0;
@@ -131,6 +135,8 @@ pub enum Content {
         color: Color32,
         /// Clockwise, in radians.
         turn: f32,
+        /// Nothing to see through it.
+        background: Option<Color32>,
     },
 }
 
@@ -169,6 +175,8 @@ pub struct Card {
     pub text: String,
     pub collapsed: bool,
     pub content: Content,
+    /// A note without paper.
+    pub clear: bool,
     /// Images clipped to a note, shown as thumbnails.
     pub attachments: Vec<Arc<Vec<u8>>>,
     pub status: Option<Status>,
@@ -186,6 +194,7 @@ impl Card {
             text,
             collapsed: false,
             content,
+            clear: false,
             attachments: vec![],
             status: None,
             due: None,
@@ -582,7 +591,7 @@ impl Board {
                 text TEXT NOT NULL, collapsed INTEGER NOT NULL,
                 color INTEGER NOT NULL, image BLOB, font_size REAL,
                 status INTEGER, due TEXT, -- like 2026-12-31
-                area INTEGER NOT NULL, stamp INTEGER, turn REAL
+                area INTEGER NOT NULL, stamp INTEGER, turn REAL, background INTEGER, clear INTEGER NOT NULL
             );
             CREATE TABLE targets (
                 card INTEGER NOT NULL REFERENCES cards(id), position INTEGER NOT NULL,
@@ -619,15 +628,22 @@ impl Board {
                 Content::Image(data) => (0, Some(data.as_slice()), None),
                 Content::Text { color, size } => (pack(*color), None, Some(*size)),
             };
-            let (stamp, turn) = match c.content {
-                Content::Stamp { symbol, turn, .. } => {
-                    (position(&Symbol::ALL, &symbol), Some(turn))
-                }
-                _ => (None, None),
+            let (stamp, turn, background) = match c.content {
+                Content::Stamp {
+                    symbol,
+                    turn,
+                    background,
+                    ..
+                } => (
+                    position(&Symbol::ALL, &symbol),
+                    Some(turn),
+                    background.map(pack),
+                ),
+                _ => (None, None, None),
             };
             tx.execute(
                 "INSERT INTO cards VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
- ?12, ?13, ?14, ?15, ?16)",
+ ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 params![
                     c.id,
                     z as i64,
@@ -644,7 +660,9 @@ impl Board {
                     c.due.map(|d| d.to_string()),
                     c.is_area(),
                     stamp,
-                    turn
+                    turn,
+                    background,
+                    c.clear
                 ],
             )?;
         }
@@ -731,9 +749,11 @@ impl Board {
             return Err("this board was made with a newer version of the app".into());
         }
         let font_size = if version >= 2 { "font_size" } else { "NULL" };
-        let planning = match version >= 7 {
-            true => "status, due, area, stamp, turn",
-            false => "NULL, NULL, 0, NULL, NULL",
+        let paper = format!("CASE stamp WHEN 0 THEN {} END", pack(PAPER));
+        let planning = match version {
+            9.. => "status, due, area, stamp, turn, background, clear",
+            7.. => &format!("status, due, area, stamp, turn, {paper}, 0"),
+            _ => "NULL, NULL, 0, NULL, NULL, NULL, 0",
         };
         let cards = db
             .prepare(&format!(
@@ -754,6 +774,7 @@ impl Board {
                     size: vec2(r.get(3)?, r.get(4)?),
                     text: r.get(5)?,
                     collapsed: r.get(6)?,
+                    clear: r.get(16)?,
                     status: status.and_then(|s| Status::ALL.get(s as usize).copied()),
                     due: due.and_then(|d| d.parse().ok()),
                     content: match (image, font_size) {
@@ -766,6 +787,7 @@ impl Board {
                                 .unwrap_or(Symbol::Words),
                             color: calmer_ink(unpack(r.get(7)?)),
                             turn: r.get(14)?,
+                            background: r.get::<_, Option<_>>(15)?.map(unpack),
                         },
                         (Some(data), _) => Content::Image(Arc::new(data)),
                         (_, Some(size)) => Content::Text {
@@ -939,6 +961,7 @@ mod tests {
         let mut b = board(&[(1, 2), (2, 3)]);
         b.cards[3].content = Content::Image(Arc::new(vec![1, 2, 3]));
         b.cards[0].collapsed = true;
+        b.cards[0].clear = true;
         b.cards[0].status = Some(Status::Doing);
         b.cards[0].due = NaiveDate::from_ymd_opt(2027, 1, 31);
         b.cards[0].targets = vec!["https://example.com/ä".into(), "/tmp/plan.pdf".into()];
@@ -949,6 +972,7 @@ mod tests {
             symbol: Symbol::Star,
             color: NOTE_COLORS[6],
             turn: -0.25,
+            background: Some(Color32::from_rgb(7, 8, 9)),
         };
         b.links[1].label = "leads to".into();
         b.links[1].color = Some(Color32::from_rgb(4, 5, 6));
@@ -999,10 +1023,27 @@ mod tests {
             above: false,
             hidden: false,
         });
+        let plain = b.cards[0].content.clone();
+        b.cards[0].content = Content::Stamp {
+            symbol: Symbol::Words,
+            color: Color32::BLACK,
+            turn: 0.0,
+            background: Some(PAPER),
+        };
         b.save(&path).unwrap();
         let db = Connection::open(&path).unwrap();
-        db.execute_batch("ALTER TABLE lamp DROP COLUMN above; PRAGMA user_version = 7;")
+        db.execute_batch("ALTER TABLE cards DROP COLUMN background; ALTER TABLE cards DROP COLUMN clear; PRAGMA user_version = 8;")
             .unwrap();
+        assert_eq!(Board::load(&path).unwrap(), b);
+        drop(db);
+        b.cards[0].content = plain;
+        b.save(&path).unwrap();
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "ALTER TABLE cards DROP COLUMN background; ALTER TABLE cards DROP COLUMN clear;
+             ALTER TABLE lamp DROP COLUMN above; PRAGMA user_version = 7;",
+        )
+        .unwrap();
         assert_eq!(Board::load(&path).unwrap(), b);
         db.execute_batch(
             "DROP TABLE targets;

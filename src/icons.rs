@@ -53,6 +53,19 @@ pub fn button(ui: &mut Ui, enabled: bool, icon: &str, name: &str) -> egui::Respo
     named(response, name)
 }
 
+/// A label with the key that does the same, faint after it.
+pub fn keyed(ui: &Ui, icon: &str, words: &str, key: &str) -> LayoutJob {
+    let mut job = label(ui, icon, words);
+    let format = TextFormat {
+        font_id: FontId::monospace(10.5),
+        color: ui.visuals().text_color().gamma_multiply(0.7),
+        valign: Align::Center,
+        ..Default::default()
+    };
+    job.append(key, 5.0, format);
+    job
+}
+
 /// Gives a button that shows only an icon its hint and its name for screen readers.
 pub fn named(response: egui::Response, name: &str) -> egui::Response {
     let info = || egui::WidgetInfo::labeled(egui::Role::Button, response.enabled(), name);

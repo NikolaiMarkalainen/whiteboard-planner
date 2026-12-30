@@ -134,6 +134,23 @@ impl App {
                 self.area_color = color;
             }
         }
+        let selected = |c: &&Card| self.selection.contains(&c.id);
+        let mut stamps = self.board.cards.iter().filter(selected);
+        let first = stamps.find_map(|c| match c.content {
+            Content::Stamp { background, .. } => Some(background),
+            _ => None,
+        });
+        if let Some(mut picked) = first
+            && stamps::background_button(ui, &mut picked)
+        {
+            for card in &mut self.board.cards {
+                if self.selection.contains(&card.id)
+                    && let Content::Stamp { background, .. } = &mut card.content
+                {
+                    *background = picked;
+                }
+            }
+        }
         if let Some(id) = self.single_selection()
             && let Some(card) = self.board.card_mut(id)
             && let Content::Stamp { turn, .. } = &mut card.content

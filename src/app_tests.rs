@@ -54,7 +54,10 @@ impl Harness {
         let mut output = self.ctx.run_ui(input, |ui| app.show(ui));
         match &mut self.camera {
             Some(camera) => self.shapes = camera.load(output),
-            None => output.textures_delta.clear(),
+            None => {
+                output.textures_delta.clear();
+                self.shapes = output.shapes;
+            }
         }
     }
 
@@ -388,6 +391,62 @@ fn every_tool_has_a_key() {
     h.key(Key::F1, Modifiers::NONE);
     h.key(Key::Escape, Modifiers::NONE);
     assert!(!h.app.show_keys);
+}
+
+#[test]
+fn notes_can_be_transparent() {
+    let mut h = Harness::new();
+    let id = h.note(pos2(400.0, 300.0), "On the board");
+    h.app.select_only(id);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    assert_eq!(h.app.ink_of(&h.app.board.cards[0]), INK);
+    press(&mut h, "Notes");
+    h.frame(vec![]);
+    h.frame(vec![]);
+    press(&mut h, "Transparent");
+    let note = h.app.board.cards[0].clone();
+    assert!(note.clear);
+    // Readable on the dark board, and on a light one.
+    assert_eq!(h.app.ink_of(&note), CHALK);
+    h.app.board.color = Color32::WHITE;
+    assert_eq!(h.app.ink_of(&note), INK);
+}
+
+/// Clicks the button or menu entry with this on it.
+fn press(h: &mut Harness, name: &str) {
+    let mut found = None;
+    for shape in &h.shapes {
+        if let Shape::Text(text) = &shape.shape
+            && text.galley.text().contains(name)
+        {
+            found = Some(text.visual_bounding_rect().center());
+        }
+    }
+    h.single_click(found.unwrap_or_else(|| panic!("no {name}")));
+}
+
+#[test]
+fn stamps_can_have_another_background_or_none() {
+    let mut h = Harness::new();
+    h.app.tool = Tool::Stamp;
+    h.single_click(pos2(400.0, 300.0));
+    h.key(Key::Escape, Modifiers::NONE);
+    h.app.select_only(1);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    let background = |h: &Harness| match h.app.board.cards[0].content {
+        Content::Stamp { background, .. } => background,
+        _ => panic!("not a stamp"),
+    };
+    assert_eq!(background(&h), Some(crate::board::PAPER));
+    press(&mut h, "Background");
+    h.frame(vec![]);
+    h.frame(vec![]);
+    press(&mut h, "Transparent");
+    assert_eq!(background(&h), None);
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(background(&h), Some(crate::board::PAPER));
 }
 
 #[test]
@@ -1256,6 +1315,7 @@ fn write_plan_board() {
             symbol,
             color,
             turn,
+            background: (symbol == crate::board::Symbol::Words).then_some(crate::board::PAPER),
         };
         let at = h.app.view.to_world(at);
         let id = h.app.add_card(at, size, text.into(), content);
@@ -1287,17 +1347,6 @@ fn draw_menus() {
         (h, id)
     };
     // Finds a toolbar button by the text painted on it.
-    let press = |h: &mut Harness, name: &str| {
-        let mut found = None;
-        for shape in &h.shapes {
-            if let Shape::Text(text) = &shape.shape
-                && text.galley.text().ends_with(name)
-            {
-                found = Some(text.visual_bounding_rect().center());
-            }
-        }
-        h.single_click(found.unwrap_or_else(|| panic!("no {name}")));
-    };
     for name in [
         "Stamps",
         "Status",
@@ -1322,6 +1371,80 @@ fn draw_menus() {
     h.key(Key::F1, Modifiers::NONE);
     h.frame(vec![]);
     h.shoot(&Path::new(&dir).join("Keys.png"));
+    let (mut h, id) = fresh();
+    let today = h.app.today;
+    let text = "Plan the heist\n[x] Find a van\n[ ] Draw the map\nSee https://example.com";
+    for (i, clear) in [(0, true), (1, false)] {
+        let at = h.app.view.to_world(pos2(560.0 + 230.0 * i as f32, 300.0));
+        let content = Content::Note {
+            color: NOTE_COLORS[2 * i],
+        };
+        let id = h.app.add_card(at, vec2(200.0, 200.0), text.into(), content);
+        let card = h.app.board.card_mut(id).unwrap();
+        (card.clear, card.due, card.status) = (clear, Some(today), Some(planning::Status::Doing));
+        card.targets = vec!["https://example.com/plan".into()];
+        let ctx = h.ctx.clone();
+        h.app.fit_text(&ctx, id);
+    }
+    h.app.board.card_mut(id).unwrap().clear = true;
+    h.app.board.card_mut(id).unwrap().pos.x -= 200.0;
+    h.app.select_only(id);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    h.shoot(&Path::new(&dir).join("Clear notes.png"));
+    let (mut h, _) = fresh();
+    let white = Color32::from_rgb(245, 243, 236);
+    for (i, (color, background)) in [
+        (stamps::COLORS[0], Some(crate::board::PAPER)),
+        (stamps::COLORS[0], None),
+        (stamps::COLORS[3], None),
+        (stamps::COLORS[9], None),
+        (white, Some(stamps::COLORS[5])),
+        (white, None),
+        (stamps::COLORS[9], Some(Color32::from_rgb(244, 226, 160))),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (words, x) in [(true, 160.0), (false, 320.0)] {
+            let symbol = match words {
+                true => crate::board::Symbol::Words,
+                false => crate::board::Symbol::Check,
+            };
+            let content = Content::Stamp {
+                symbol,
+                color,
+                turn: if words { -0.05 } else { 0.0 },
+                background,
+            };
+            let at = h.app.view.to_world(pos2(x, 130.0 + 75.0 * i as f32));
+            let size = if words {
+                vec2(120.0, 38.0)
+            } else {
+                vec2(48.0, 48.0)
+            };
+            let id = h.app.add_card(at, size, "Approved".into(), content);
+            let ctx = h.ctx.clone();
+            h.app.fit_text(&ctx, id);
+        }
+    }
+    let content = Content::Stamp {
+        symbol: crate::board::Symbol::Words,
+        color: stamps::COLORS[0],
+        turn: -0.1,
+        background: None,
+    };
+    let at = h.app.view.to_world(pos2(500.0, 430.0));
+    let id = h
+        .app
+        .add_card(at, vec2(120.0, 38.0), "Urgent".into(), content);
+    let ctx = h.ctx.clone();
+    h.app.fit_text(&ctx, id);
+    h.app.select_only(id);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    press(&mut h, "Background");
+    h.shoot(&Path::new(&dir).join("Backgrounds.png"));
     for above in [true, false] {
         let (mut h, _) = fresh();
         h.app.lamp_above = above;

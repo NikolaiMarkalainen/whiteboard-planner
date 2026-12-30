@@ -15,7 +15,7 @@ cargo run --release
 
 | Action | How |
 |---|---|
-| See all keys | `F1`, or "Keys" at the bottom |
+| See all keys | `F1`, or "Keys" at the bottom. The toolbar buttons show theirs too |
 | Move around | Scroll, or drag empty board |
 | Zoom | Ctrl+scroll or pinch; `F` fits the whole board |
 | New note | Double-click empty board, or `N` |
@@ -28,7 +28,7 @@ cargo run --release
 | Link to a web page or file | "Link" in the toolbar, drop any file on the window with the note selected, or just write the address in the note. Click it to open |
 | Enlarge an image | Click a thumbnail, or double-click a photo |
 | Pick up a colour | `I` or "Pick colour", then click anything on the board: a note, a thread, a drawing or a photo. It goes to what is selected, or else to the pen |
-| Colour notes | "Notes" in the toolbar; also sets the colour of new notes |
+| Colour notes | "Notes" in the toolbar; also sets the colour of new notes. "Transparent" there removes the paper and leaves the text on the board |
 | Tie a string | Drag from a card's pin to another card, or to empty board for a new note |
 | Write on a string | Click the string, then type in the toolbar; its direction is there too |
 | Show what waits for what | Write "blocks" on the string from the first note to the second, or "needs" the other way round. The waiting note is dimmed until the first is done |
@@ -51,7 +51,7 @@ cargo run --release
 | Copy, cut, paste | Ctrl+C, Ctrl+X, Ctrl+V; strings between the copied cards come along |
 | Duplicate | Ctrl+D |
 | Named area | `A` or "Area", around the selection if there is one; drag its title or edge to move it with everything on it |
-| Stamps and stickers | "Stamps" in the toolbar, or `K` for the last one again, then click; turn and recolour one by selecting it, double-click to change its words |
+| Stamps and stickers | "Stamps" in the toolbar, or `K` for the last one again, then click; select one to turn it or change its colour and background (or make it transparent), double-click to change its words |
 | Find a word | Ctrl+F; Enter flies to the next match |
 | Delete | Select a card or string, then `Del` |
 | Undo / redo | Ctrl+Z / Ctrl+Shift+Z |

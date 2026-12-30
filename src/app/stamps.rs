@@ -6,7 +6,7 @@ use eframe::egui::epaint::TextShape;
 use eframe::egui::{Painter, emath::Rot2};
 
 use super::*;
-use crate::board::Symbol;
+use crate::board::{PAPER, Symbol};
 
 const RED: Color32 = Color32::from_rgb(150, 30, 34);
 const GREEN: Color32 = Color32::from_rgb(44, 98, 62);
@@ -24,6 +24,19 @@ pub(super) const COLORS: [Color32; 10] = [
     Color32::from_rgb(92, 62, 128),
     PINK,
     Color32::from_rgb(110, 70, 40),
+    INK,
+];
+/// Behind the ink.
+const BACKGROUNDS: [Color32; 10] = [
+    PAPER,
+    Color32::from_rgb(244, 226, 160),
+    Color32::from_rgb(206, 226, 200),
+    Color32::from_rgb(200, 218, 236),
+    Color32::from_rgb(240, 206, 206),
+    RED,
+    ORANGE,
+    GREEN,
+    BLUE,
     INK,
 ];
 const WORDS: [(&str, Color32); 6] = [
@@ -51,6 +64,7 @@ pub(super) struct Loaded {
     symbol: Symbol,
     text: String,
     pub(super) color: Color32,
+    background: Option<Color32>,
 }
 
 impl Default for Loaded {
@@ -59,6 +73,7 @@ impl Default for Loaded {
             symbol: Symbol::Words,
             text: "SOLVED".into(),
             color: GREEN,
+            background: Some(PAPER),
         }
     }
 }
@@ -192,7 +207,23 @@ fn shown(text: &str) -> String {
     }
 }
 
-fn paint_words(painter: &Painter, rect: Rect, text: &str, color: Color32, turn: f32) {
+/// The ink, made light enough to read when there is something dark behind it.
+fn ink_over(color: Color32, behind: Color32) -> Color32 {
+    if readable_on(behind) != CHALK || readable_on(color) != CHALK {
+        return color;
+    }
+    // Black needs more of it than a colour does.
+    let brightness = color_wheel::Hsv::from(color).v;
+    color.lerp_to_gamma(Color32::WHITE, 0.82 - 0.4 * brightness)
+}
+
+fn paint_words(
+    painter: &Painter,
+    rect: Rect,
+    text: &str,
+    (color, background): (Color32, Option<Color32>),
+    turn: f32,
+) {
     let rot = Rot2::from_angle(turn);
     let (center, height) = (rect.center(), rect.height());
     let line = 0.045 * height;
@@ -204,7 +235,7 @@ fn paint_words(painter: &Painter, rect: Rect, text: &str, color: Color32, turn: 
         frame.left_bottom(),
     ];
     let corners = corners.map(|p| center + rot * (p - center));
-    let paper = Color32::from_rgb(246, 245, 241);
+    let paper = background.unwrap_or(Color32::TRANSPARENT);
     let edge = Stroke::new(line, color);
     painter.add(Shape::convex_polygon(corners.to_vec(), paper, edge));
     if FONT * height < 3.0 {
@@ -251,6 +282,7 @@ impl App {
             symbol,
             color,
             turn,
+            background,
         } = card.content
         else {
             return;
@@ -260,17 +292,44 @@ impl App {
             // The words are typed straight.
             Symbol::Words if editing => {
                 let edge = Stroke::new(2.0, color);
-                painter.rect(rect, 4.0, CHALK, edge, StrokeKind::Inside);
+                let paper = background.unwrap_or(readable_on(color));
+                painter.rect(rect, 4.0, paper, edge, StrokeKind::Inside);
             }
-            Symbol::Words => paint_words(painter, rect, &card.text, color, turn),
+            Symbol::Words => {
+                let color = match background {
+                    Some(_) => color,
+                    None => ink_over(color, self.behind(card)),
+                };
+                paint_words(painter, rect, &card.text, (color, background), turn);
+            }
             _ => {
-                // Dark ink would vanish on a dark board.
-                let dark = readable_on(self.board.color) == CHALK;
-                let lighter = if dark { 0.35 } else { 0.0 };
-                let color = color.lerp_to_gamma(Color32::WHITE, lighter);
+                if let Some(background) = background {
+                    let corners = corners(card).map(|p| self.view.to_screen(p));
+                    let shape = Shape::convex_polygon(corners.to_vec(), background, Stroke::NONE);
+                    painter.add(shape);
+                }
+                let color = match background {
+                    Some(_) => color,
+                    None => ink_over(color, self.behind(card)),
+                };
                 paint_sticker(painter, rect, symbol, color, turn);
             }
         }
+    }
+
+    /// What shows through a stamp or note without a background: the board, or a card
+    /// under it.
+    pub(super) fn behind(&self, stamp: &Card) -> Color32 {
+        let center = stamp.rect().center();
+        let below = self.board.cards.iter().take_while(|c| c.id != stamp.id);
+        let on = below.filter(|c| c.rect().contains(center));
+        let seen = on.filter_map(|c| match c.content {
+            Content::Note { .. } if c.clear => None,
+            Content::Note { .. } | Content::Image(_) => Some(PAPER),
+            Content::Stamp { background, .. } => background,
+            Content::Text { .. } | Content::Area { .. } => None,
+        });
+        seen.last().unwrap_or(self.board.color)
     }
 
     /// The card a click at this spot would make.
@@ -279,6 +338,7 @@ impl App {
             symbol,
             text,
             color,
+            background,
         } = self.loaded.clone();
         let size = match symbol {
             Symbol::Words => vec2(words_width(ctx, &text, STAMP), STAMP),
@@ -290,6 +350,7 @@ impl App {
             symbol,
             color,
             turn,
+            background,
         };
         Card::new(
             self.next_id,
@@ -337,7 +398,7 @@ impl App {
         let mut picked = None;
         menu(
             ui,
-            Button::new(icons::label(ui, icons::STAMP, "Stamps"))
+            Button::new(icons::keyed(ui, icons::STAMP, "Stamps", "K"))
                 .selected(self.tool == Tool::Stamp),
             |ui| {
                 ui.set_width(330.0);
@@ -349,7 +410,7 @@ impl App {
                             let height = 28.0;
                             let size = vec2(words_width(ui.ctx(), text, height), height);
                             let rect = Rect::from_center_size(rect.center(), size);
-                            paint_words(ui.painter(), rect, text, color, 0.0);
+                            paint_words(ui.painter(), rect, text, (color, Some(PAPER)), 0.0);
                             if response.clicked() {
                                 picked = Some((Symbol::Words, text, color));
                             }
@@ -377,10 +438,12 @@ impl App {
         );
         if let Some((symbol, text, color)) = picked {
             let text = text.into();
+            let background = (symbol == Symbol::Words).then_some(PAPER);
             self.loaded = Loaded {
                 symbol,
                 text,
                 color,
+                background,
             };
             self.tool = Tool::Stamp;
         }
@@ -393,6 +456,7 @@ impl App {
             &mut self.loaded.color,
             &COLORS,
         );
+        background_button(ui, &mut self.loaded.background);
         if self.loaded.symbol == Symbol::Words {
             let field = egui::TextEdit::singleline(&mut self.loaded.text)
                 .hint_text("Words")
@@ -400,6 +464,31 @@ impl App {
             ui.add(field);
         }
     }
+}
+
+/// Opens a picker for what is behind the ink. Returns whether it changed.
+pub(super) fn background_button(ui: &mut Ui, background: &mut Option<Color32>) -> bool {
+    let before = *background;
+    let label = "Background";
+    let button = match before {
+        Some(color) => {
+            let ink = readable_on(color);
+            Button::new(icons::colored(ui, icons::PAINT_BUCKET, label, ink)).fill(color)
+        }
+        None => Button::new(icons::label(ui, icons::PAINT_BUCKET, label)),
+    };
+    menu(ui, button, |ui| {
+        let mut clear = background.is_none();
+        if ui.checkbox(&mut clear, "Transparent").changed() {
+            *background = (!clear).then_some(PAPER);
+        }
+        ui.add_space(4.0);
+        let mut color = background.unwrap_or(PAPER);
+        if color_wheel::show(ui, &mut color, &BACKGROUNDS) {
+            *background = Some(color);
+        }
+    });
+    *background != before
 }
 
 /// A place in the menu for a stamp, on paper so that dark ones show.

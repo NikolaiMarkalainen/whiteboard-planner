@@ -25,7 +25,7 @@ pub(super) enum Spot {
     Target(String),
 }
 
-fn is_note(card: &Card) -> bool {
+pub(super) fn is_note(card: &Card) -> bool {
     matches!(card.content, Content::Note { .. })
 }
 
@@ -67,10 +67,10 @@ fn flag_rect(card: &Card) -> Option<Rect> {
 
 /// Tick boxes keep the width of the `[ ]` they stand for, so text wraps the same while
 /// it is edited.
-pub(super) fn text_job(card: &Card, zoom: f32, width: f32) -> LayoutJob {
+pub(super) fn text_job(card: &Card, zoom: f32, width: f32, ink: Color32) -> LayoutJob {
     let format = TextFormat {
         font_id: FontId::proportional(font_size(card) * zoom),
-        color: text_color(card),
+        color: ink,
         ..Default::default()
     };
     let mut job = LayoutJob::default();
@@ -96,7 +96,7 @@ pub(super) fn text_job(card: &Card, zoom: f32, width: f32) -> LayoutJob {
         }
         let mut from = 0;
         for address in links::find(rest) {
-            let color = Color32::from_rgb(20, 70, 170);
+            let color = link_color(ink);
             let link = TextFormat {
                 color,
                 underline: Stroke::new(zoom.max(0.7), color),
@@ -146,7 +146,8 @@ fn paint_tick(painter: &Painter, r: Rect, done: bool, color: Color32) {
     let size = r.width();
     let fill = match done {
         true => Status::Done.color(),
-        false => Color32::from_white_alpha(120),
+        // Hardly any on a dark board, where a pale box looks like a ticked one.
+        false => Color32::from_white_alpha(if color == CHALK { 12 } else { 120 }),
     };
     let edge = match done {
         true => fill,
@@ -161,13 +162,29 @@ fn paint_tick(painter: &Painter, r: Rect, done: bool, color: Color32) {
     }
 }
 
+/// Blue that can be read wherever `ink` can.
+fn link_color(ink: Color32) -> Color32 {
+    match ink == CHALK {
+        true => Color32::from_rgb(150, 195, 255),
+        false => Color32::from_rgb(20, 66, 160),
+    }
+}
+
 impl App {
+    /// The colour of a card's text. Without paper it has to suit what is behind it.
+    pub(super) fn ink_of(&self, card: &Card) -> Color32 {
+        match card.clear && is_note(card) {
+            true => readable_on(self.behind(card)),
+            false => text_color(card),
+        }
+    }
+
     /// The note's text with its tick boxes. `area` is on the screen.
     pub(super) fn paint_text(&self, painter: &Painter, card: &Card, area: Rect) {
-        let job = text_job(card, self.view.zoom, area.width());
+        let color = self.ink_of(card);
+        let job = text_job(card, self.view.zoom, area.width(), color);
         let galley = painter.ctx().fonts_mut(|f| f.layout_job(job));
         let painter = painter.with_clip_rect(area.expand(2.0).intersect(painter.clip_rect()));
-        let color = text_color(card);
         for (_, rect, done) in tick_rects(card, &galley) {
             paint_tick(&painter, rect.translate(area.min.to_vec2()), done, color);
         }
@@ -177,12 +194,12 @@ impl App {
     /// The status flag, links, progress and due date.
     pub(super) fn paint_extras(&self, painter: &Painter, card: &Card) {
         let zoom = self.view.zoom;
-        let ink = text_color(card);
+        let ink = self.ink_of(card);
         let readable = FOOTER_FONT * zoom > 3.0;
         for (rect, target) in target_rects(card).into_iter().zip(&card.targets) {
             let rect = self.view.rect(rect);
-            let paper = Color32::from_black_alpha(10);
-            let edge = Stroke::new(zoom.clamp(0.5, 1.5), Color32::from_black_alpha(45));
+            let paper = ink.gamma_multiply(0.04);
+            let edge = Stroke::new(zoom.clamp(0.5, 1.5), ink.gamma_multiply(0.2));
             painter.rect(rect, 2.0 * zoom, paper, edge, StrokeKind::Inside);
             if !readable {
                 continue;
@@ -191,7 +208,7 @@ impl App {
             let mut job = LayoutJob::simple_singleline(
                 format!("{icon} {}", links::name(target)),
                 FontId::proportional(12.5 * zoom),
-                Color32::from_rgb(20, 60, 140),
+                link_color(ink),
             );
             job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 10.0 * zoom);
             let galley = painter.ctx().fonts_mut(|f| f.layout_job(job));
@@ -225,7 +242,7 @@ impl App {
             let mut bar = area.shrink2(vec2(0.0, 5.5 * zoom));
             bar.min.x = words.max.x + 8.0 * zoom;
             if bar.width() > 12.0 * zoom {
-                painter.rect_filled(bar, bar.height(), Color32::from_black_alpha(45));
+                painter.rect_filled(bar, bar.height(), ink.gamma_multiply(0.2));
                 bar.set_width(bar.width() * done as f32 / all as f32);
                 painter.rect_filled(bar, bar.height(), Status::Done.color());
             }
@@ -371,7 +388,8 @@ impl App {
         if !area.contains(p) || card.text.is_empty() {
             return None;
         }
-        let galley = ctx.fonts_mut(|f| f.layout_job(text_job(card, self.view.zoom, area.width())));
+        let galley =
+            ctx.fonts_mut(|f| f.layout_job(text_job(card, self.view.zoom, area.width(), INK)));
         let inside = p - area.min;
         let reach = 3.0 * self.view.zoom;
         for (line, rect, _) in tick_rects(card, &galley) {

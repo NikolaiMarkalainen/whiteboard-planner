@@ -255,6 +255,7 @@ pub struct App {
     text_size: f32,
     /// Colour for new notes.
     note_color: Color32,
+    note_clear: bool,
     squeeze: Squeeze,
     duck_held: bool,
     /// The latest picture of the duck, and what it was drawn for.
@@ -343,6 +344,7 @@ impl Default for App {
             eraser_width: 30.0,
             text_size: 26.0,
             note_color: NOTE_COLORS[0],
+            note_clear: false,
             squeeze: Squeeze::default(),
             duck_held: false,
             duck_picture: None,
@@ -433,6 +435,7 @@ impl App {
             eraser_width: self.eraser_width,
             text_size: self.text_size,
             note_color: self.note_color,
+            note_clear: self.note_clear,
             lamp_color: self.lamp_color,
             lamp_above: self.lamp_above,
             lamp_hidden: self.lamp_hidden,
@@ -714,7 +717,9 @@ impl App {
         self.next_id += 1;
         let pos = center - size / 2.0;
         let rect = Rect::from_min_size(pos, size);
-        self.board.cards.push(Card::new(id, rect, text, content));
+        let mut card = Card::new(id, rect, text, content);
+        card.clear = self.note_clear && notes::is_note(&card);
+        self.board.cards.push(card);
         self.select_only(id);
         self.selected_link = None;
         id
@@ -950,6 +955,8 @@ impl App {
 
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.add_space(4.0);
+            // The top row only just fits a small window.
+            ui.spacing_mut().button_padding.x = 6.0;
             ui.horizontal_wrapped(|ui| self.toolbar(ui));
             ui.separator();
             // A row of its own, always there, so selecting things never moves the board.
@@ -1224,19 +1231,20 @@ impl App {
         icons::named(export, "Export as a picture, PDF or text");
         let mut open = self.write.is_some();
         let hint = "Make a status report, a document or a question for an AI from the board, or from what is selected (W)";
-        if ui
-            .toggle_value(&mut open, icons::label(ui, icons::NOTE_PENCIL, "Write"))
-            .on_hover_text(hint)
-            .clicked()
-        {
+        let button = ui
+            .toggle_value(
+                &mut open,
+                icons::keyed(ui, icons::NOTE_PENCIL, "Write", "W"),
+            )
+            .on_hover_text(hint);
+        if button.clicked() {
             self.toggle_write();
         }
         ui.separator();
-        if ui
-            .button(icons::label(ui, icons::PLUS, "Add note"))
-            .on_hover_text("N, or double-click the board")
-            .clicked()
-        {
+        let button = ui
+            .button(icons::keyed(ui, icons::PLUS, "Add note", "N"))
+            .on_hover_text("N, or double-click the board");
+        if button.clicked() {
             self.add_note(self.center());
         }
         self.note_color_menu(ui);
@@ -1246,11 +1254,10 @@ impl App {
             self.pick_images(&ctx);
         }
         let hint = "Add a named part of the board that carries what is on it. Goes around the selection, if there is one (A)";
-        if ui
-            .button(icons::label(ui, icons::BOUNDING_BOX, "Area"))
-            .on_hover_text(hint)
-            .clicked()
-        {
+        let button = ui
+            .button(icons::keyed(ui, icons::BOUNDING_BOX, "Area", "A"))
+            .on_hover_text(hint);
+        if button.clicked() {
             self.add_area();
         }
         self.stamp_menu(ui);
@@ -1262,14 +1269,14 @@ impl App {
         }
         let mut lit = self.board.lamp.is_some();
         let hint = "Lamp: light the board with a lamp you can drag around (L)";
-        let button = ui.toggle_value(&mut lit, icons::label(ui, icons::LAMP, ""));
+        let button = ui.toggle_value(&mut lit, icons::keyed(ui, icons::LAMP, "", "L"));
         if icons::named(button, hint).clicked() {
             self.toggle_lamp();
         }
         self.lamp_menu(ui);
         let mut out = self.board.duck.is_some();
         let hint = "Duck: a rubber duck to talk your problems through with. Click it for a question, hold to squeeze it, drag to move it, right-drag to turn it (Q)";
-        let button = ui.toggle_value(&mut out, icons::label(ui, icons::BIRD, ""));
+        let button = ui.toggle_value(&mut out, icons::keyed(ui, icons::BIRD, "", "Q"));
         if icons::named(button, hint).clicked() {
             self.toggle_duck();
         }
@@ -1297,49 +1304,52 @@ impl App {
 
     /// The tools, and what can be done with whatever is selected.
     fn tool_row(&mut self, ui: &mut Ui) {
-        for (tool, icon, name, hint) in [
+        for (tool, key, icon, name, hint) in [
             (
                 Tool::Select,
+                "V",
                 icons::CURSOR,
                 "Select",
                 "Move and connect things (V)",
             ),
             (
                 Tool::Area,
+                "M",
                 icons::SELECTION,
                 "Select area",
                 "Drag a box around notes and drawings, then move them together (M)",
             ),
             (
                 Tool::Pen,
+                "B",
                 icons::PENCIL_SIMPLE,
                 "Pen",
                 "Draw on the board (B)",
             ),
             (
                 Tool::Text,
+                "T",
                 icons::TEXT_T,
                 "Text",
                 "Write straight on the board (T)",
             ),
             (
                 Tool::Eraser,
+                "E",
                 icons::ERASER,
                 "Eraser",
                 "Rub out drawings (E)",
             ),
         ] {
-            ui.selectable_value(&mut self.tool, tool, icons::label(ui, icon, name))
-                .on_hover_text(hint);
+            let label = icons::keyed(ui, icon, name, key);
+            let button = ui.selectable_value(&mut self.tool, tool, label);
+            button.on_hover_text(hint);
         }
         let hint = "Pick up a colour from anything on the board, even a photo. It goes to what is selected, or else to the pen (I)";
-        let label = icons::label(ui, icons::EYEDROPPER, "Pick colour");
+        let label = icons::keyed(ui, icons::EYEDROPPER, "Pick colour", "I");
         let picking = self.tool == Tool::Dropper;
-        if ui
-            .selectable_label(picking, label)
-            .on_hover_text(hint)
-            .clicked()
-        {
+        let button = ui.selectable_label(picking, label).on_hover_text(hint);
+        if button.clicked() {
             self.take_dropper();
         }
         self.tool_options(ui);
@@ -1354,11 +1364,10 @@ impl App {
         self.string_tools(ui);
         self.area_tools(ui);
         if let Some(id) = self.single_selection() {
-            if ui
-                .button(icons::label(ui, icons::TREE_STRUCTURE, "Add branch"))
-                .on_hover_text("Add a note tied to this one (G)")
-                .clicked()
-            {
+            let button = ui
+                .button(icons::keyed(ui, icons::TREE_STRUCTURE, "Branch", "G"))
+                .on_hover_text("Add a note tied to this one (G)");
+            if button.clicked() {
                 self.add_branch(id);
             }
             let has_children = self.board.has_children(id);
@@ -1457,15 +1466,35 @@ impl App {
             _ => None,
         });
         let mut picked = selected.last().unwrap_or(self.note_color);
-        if !color_wheel::button(ui, (icons::NOTE, "Notes"), &mut picked, &NOTE_COLORS) {
+        let mut notes = self
+            .board
+            .cards
+            .iter()
+            .filter(|c| is_selected(c) && notes::is_note(c));
+        let mut clear = notes.next_back().map_or(self.note_clear, |c| c.clear);
+        let before = (picked, clear);
+        let label = icons::colored(ui, icons::NOTE, "Notes", readable_on(picked));
+        menu(ui, Button::new(label).fill(picked), |ui| {
+            let hint = "No paper, only the text on the board";
+            ui.checkbox(&mut clear, "Transparent").on_hover_text(hint);
+            ui.add_space(4.0);
+            color_wheel::show(ui, &mut picked, &NOTE_COLORS);
+        });
+        if (picked, clear) == before {
             return;
         }
-        self.note_color = picked;
+        (self.note_color, self.note_clear) = (picked, clear);
         for card in &mut self.board.cards {
             if self.selection.contains(&card.id)
                 && let Content::Note { color } = &mut card.content
             {
-                *color = picked;
+                // Only what was changed, so notes that differ stay different.
+                if picked != before.0 {
+                    *color = picked;
+                }
+                if clear != before.1 {
+                    card.clear = clear;
+                }
             }
         }
     }
@@ -2596,7 +2625,7 @@ impl App {
         }
         let padding = padding(card);
         let width = card.size.x - 2.0 * padding.x;
-        let job = notes::text_job(card, 1.0, width);
+        let job = notes::text_job(card, 1.0, width, INK);
         let height = ctx.fonts_mut(|f| f.layout_job(job).size().y);
         // A little spare room, since wrapping can differ slightly between zoom levels.
         let height = height + 2.0 * padding.y + 4.0 + below_text(card);
@@ -2668,7 +2697,11 @@ impl App {
             match &card.content {
                 Content::Note { color } => {
                     self.paint_late(painter, card);
-                    surface::paint_note(painter, rect, *color, zoom, lifted, light);
+                    if card.clear {
+                        surface::paint_clear_note(painter, rect, *color, zoom);
+                    } else {
+                        surface::paint_note(painter, rect, *color, zoom, lifted, light);
+                    }
                 }
                 Content::Text { .. } => {}
                 Content::Area { color } => self.paint_area(painter, card, *color),
@@ -2848,13 +2881,15 @@ impl App {
         let Some((id, focus)) = self.editing else {
             return;
         };
+        let ink = self.board.cards.iter().find(|c| c.id == id);
+        let ink = ink.map_or(INK, |c| self.ink_of(c));
         let zoom = self.view.zoom;
         let Some(card) = self.board.card_mut(id).filter(|_| !hidden.contains(&id)) else {
             self.editing = None;
             return;
         };
         let area = self.view.rect(text_rect(card));
-        let (color, size) = (text_color(card), font_size(card));
+        let (color, size) = (ink, font_size(card));
         let edit = match card.content {
             Content::Note { .. } => egui::TextEdit::multiline(&mut card.text),
             Content::Text { .. } => egui::TextEdit::multiline(&mut card.text)
@@ -2928,8 +2963,7 @@ fn font_size(card: &Card) -> f32 {
 
 fn text_color(card: &Card) -> Color32 {
     match card.content {
-        Content::Text { color, .. } => color,
-
+        Content::Text { color, .. } | Content::Stamp { color, .. } => color,
         _ => INK,
     }
 }
