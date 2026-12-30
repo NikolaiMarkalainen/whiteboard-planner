@@ -364,6 +364,33 @@ fn either_lamp_can_be_grabbed_by_its_head() {
 }
 
 #[test]
+fn every_tool_has_a_key() {
+    let mut h = Harness::new();
+    for (key, tool) in [
+        (Key::M, Tool::Area),
+        (Key::P, Tool::Pen),
+        (Key::T, Tool::Text),
+        (Key::E, Tool::Eraser),
+        (Key::K, Tool::Stamp),
+        (Key::I, Tool::Dropper),
+        (Key::V, Tool::Select),
+    ] {
+        h.key(key, Modifiers::NONE);
+        assert!(h.app.tool == tool, "{key:?}");
+    }
+    h.key(Key::F1, Modifiers::NONE);
+    assert!(h.app.show_keys);
+    // Keys do nothing to the board behind the list.
+    h.key(Key::P, Modifiers::NONE);
+    assert!(h.app.tool == Tool::Select);
+    h.key(Key::F1, Modifiers::NONE);
+    assert!(!h.app.show_keys);
+    h.key(Key::F1, Modifiers::NONE);
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(!h.app.show_keys);
+}
+
+#[test]
 fn strings_connect_and_can_be_deleted() {
     let mut h = Harness::new();
     let a = h.note(pos2(300.0, 200.0), "A");
@@ -1291,6 +1318,10 @@ fn draw_menus() {
     h.frame(vec![]);
     press(&mut h, "Update to 99.0.0");
     h.shoot(&Path::new(&dir).join("Update.png"));
+    let (mut h, _) = fresh();
+    h.key(Key::F1, Modifiers::NONE);
+    h.frame(vec![]);
+    h.shoot(&Path::new(&dir).join("Keys.png"));
     for above in [true, false] {
         let (mut h, _) = fresh();
         h.app.lamp_above = above;

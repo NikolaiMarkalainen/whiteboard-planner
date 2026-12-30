@@ -369,7 +369,7 @@ impl App {
                         }
                     }
                 });
-                ui.weak("Double-click a stamp on the board to change its words.");
+                ui.weak("K takes the last stamp again. Double-click one on the board to change its words.");
                 if picked.is_some() {
                     ui.close();
                 }

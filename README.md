@@ -15,6 +15,7 @@ cargo run --release
 
 | Action | How |
 |---|---|
+| See all keys | `F1`, or "Keys" at the bottom |
 | Move around | Scroll, or drag empty board |
 | Zoom | Ctrl+scroll or pinch; `F` fits the whole board |
 | New note | Double-click empty board, or `N` |
@@ -50,7 +51,7 @@ cargo run --release
 | Copy, cut, paste | Ctrl+C, Ctrl+X, Ctrl+V; strings between the copied cards come along |
 | Duplicate | Ctrl+D |
 | Named area | `A` or "Area", around the selection if there is one; drag its title or edge to move it with everything on it |
-| Stamps and stickers | "Stamps" in the toolbar, then click; turn and recolour one by selecting it, double-click to change its words |
+| Stamps and stickers | "Stamps" in the toolbar, or `K` for the last one again, then click; turn and recolour one by selecting it, double-click to change its words |
 | Find a word | Ctrl+F; Enter flies to the next match |
 | Delete | Select a card or string, then `Del` |
 | Undo / redo | Ctrl+Z / Ctrl+Shift+Z |

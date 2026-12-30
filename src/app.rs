@@ -4,6 +4,7 @@ mod advice;
 mod areas;
 mod clipboard;
 mod dropper;
+mod keys;
 mod notes;
 mod search;
 mod stamps;
@@ -268,6 +269,8 @@ pub struct App {
     lamp_color: Color32,
     /// And whether it is seen from above then.
     lamp_above: bool,
+    /// Whether the list of keys is open.
+    show_keys: bool,
     /// Or not seen at all, only its light.
     lamp_hidden: bool,
     /// The image opened large: its card, and which attachment (`None` is the photo itself).
@@ -349,6 +352,7 @@ impl Default for App {
             lamp_color: LIGHT_COLORS[0],
             lamp_above: false,
             lamp_hidden: false,
+            show_keys: false,
             viewer: None,
             textures: Textures::default(),
             sounds: Sounds::default(),
@@ -940,7 +944,7 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.confirm = Some(Leave::Quit);
         }
-        if self.confirm.is_none() && self.viewer.is_none() {
+        if self.confirm.is_none() && self.viewer.is_none() && !self.show_keys {
             self.shortcuts(&ctx);
         }
 
@@ -963,6 +967,7 @@ impl App {
                 if ui.button(icons::label(ui, icons::CORNERS_OUT, "Fit")).on_hover_text(hint).clicked() {
                     self.fit_requested = true;
                 }
+                self.keys_button(ui);
                 ui.separator();
                 let words = match self.status.as_str() {
                     "" => match self.tool {
@@ -991,6 +996,7 @@ impl App {
         self.search_bar(&ctx);
         self.write_panel(&ctx);
         self.view_image(&ctx);
+        self.keys_dialog(&ctx);
         self.confirm_dialog(&ctx);
 
         self.drop_empty_text();
@@ -1041,6 +1047,9 @@ impl App {
         if pressed(CTRL, Key::F) {
             self.open_search();
         }
+        if pressed(Modifiers::NONE, Key::F1) {
+            self.show_keys = true;
+        }
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         let dropped: Vec<PathBuf> = dropped.iter().map(|f| f.path().to_owned()).collect();
         self.receive_files(ctx, &dropped, at);
@@ -1086,6 +1095,8 @@ impl App {
             self.tool = Tool::Text;
         } else if pressed(Modifiers::NONE, Key::E) {
             self.tool = Tool::Eraser;
+        } else if pressed(Modifiers::NONE, Key::K) {
+            self.tool = Tool::Stamp;
         } else if pressed(Modifiers::NONE, Key::I) {
             self.take_dropper();
         } else if pressed(Modifiers::NONE, Key::L) {
