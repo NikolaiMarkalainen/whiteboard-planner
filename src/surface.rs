@@ -831,6 +831,96 @@ pub fn paint_lamp(painter: &Painter, lamp: Pos2, inner: Rect, zoom: f32, light: 
     }
 }
 
+/// Radius of the lamp's head when it is seen from above, in board units.
+pub const LAMP_ABOVE: f32 = 34.0;
+
+/// The lamp as you see it looking straight down on its round shade.
+pub fn paint_lamp_above(painter: &Painter, lamp: Pos2, inner: Rect, zoom: f32, light: Color32) {
+    let bulb = Hsv {
+        v: 1.0,
+        ..Hsv::from(light)
+    };
+    let power = Hsv::from(light).v;
+    let r = LAMP_ABOVE * zoom;
+    // Clamped to whichever side of the frame is closest.
+    let sides = [
+        (lamp.y - inner.min.y, vec2(0.0, -1.0)),
+        (inner.max.x - lamp.x, vec2(1.0, 0.0)),
+        (inner.max.y - lamp.y, vec2(0.0, 1.0)),
+        (lamp.x - inner.min.x, vec2(-1.0, 0.0)),
+    ];
+    let nearest = sides.into_iter().min_by(|a, b| a.0.total_cmp(&b.0));
+    let out = nearest.map_or(vec2(0.0, -1.0), |(_, side)| side);
+    let along = |v: f32, min: f32, max: f32| {
+        let shifted = if v + 130.0 * zoom < max - r {
+            v + 130.0 * zoom
+        } else {
+            v - 130.0 * zoom
+        };
+        shifted.clamp(min + r, (max - r).max(min + r))
+    };
+    let edge = inner.center() + out * (inner.size() / 2.0 + Vec2::splat(FRAME * zoom * 0.5));
+    let foot = if out.x == 0.0 {
+        pos2(along(lamp.x, inner.min.x, inner.max.x), edge.y)
+    } else {
+        pos2(edge.x, along(lamp.y, inner.min.y, inner.max.y))
+    };
+    let reach = lamp - foot;
+    let elbow =
+        foot + reach * 0.5 + reach.normalized().rot90() * (30.0 * zoom + reach.length() * 0.18);
+    let (dark, metal, shine) = (
+        Color32::from_rgb(24, 30, 34),
+        Color32::from_rgb(46, 66, 72),
+        Color32::from_rgb(128, 156, 160),
+    );
+    let arm = [foot, elbow, lamp];
+    let below = vec2(5.0, 9.0) * zoom;
+    for pair in arm.windows(2) {
+        let faint = Stroke::new(8.0 * zoom, Color32::from_black_alpha(50));
+        painter.line_segment([pair[0] + below, pair[1] + below], faint);
+    }
+    for pair in arm.windows(2) {
+        painter.line_segment([pair[0], pair[1]], Stroke::new(7.0 * zoom, dark));
+        painter.line_segment([pair[0], pair[1]], Stroke::new(4.5 * zoom, metal));
+        let edge = Vec2::splat(-1.0) * zoom;
+        painter.line_segment(
+            [pair[0] + edge, pair[1] + edge],
+            Stroke::new(1.2 * zoom, shine),
+        );
+    }
+    let base = Rect::from_center_size(foot, vec2(34.0, 26.0) * zoom);
+    painter.rect_filled(base, 4.0 * zoom, dark);
+    painter.rect_filled(base.shrink(2.5 * zoom), 3.0 * zoom, metal);
+    painter.circle_filled(elbow, 7.5 * zoom, dark);
+    painter.circle_filled(elbow, 4.5 * zoom, shine);
+
+    // Light spilling out around the shade.
+    for i in 0..12 {
+        let t = i as f32 / 11.0;
+        let glow = bulb.color().gamma_multiply(0.07 * (0.3 + 0.7 * power));
+        painter.circle_filled(lamp, r * (2.1 - 1.0 * t), glow);
+    }
+    painter.circle_filled(
+        lamp,
+        r * 1.07,
+        Hsv {
+            s: bulb.s * 0.6,
+            ..bulb
+        }
+        .color(),
+    );
+    for i in 0..14 {
+        let t = i as f32 / 13.0;
+        let offset = vec2(-0.26, -0.3) * r * t;
+        painter.circle_filled(
+            lamp + offset,
+            r * (1.0 - 0.86 * t),
+            dark.lerp_to_gamma(shine, t * t),
+        );
+    }
+    painter.circle_stroke(lamp, r * 0.99, Stroke::new(1.5 * zoom, dark));
+}
+
 /// The jointed arm from a clamp on the frame to the back of the lampshade.
 fn paint_lamp_arm(painter: &Painter, back: Pos2, side: Vec2, inner: Rect, zoom: f32) {
     let margin = 34.0 * zoom;

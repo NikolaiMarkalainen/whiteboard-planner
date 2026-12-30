@@ -20,8 +20,8 @@ const APPLICATION_ID: i32 = 0x5742_504C;
 /// and lets notes be any colour. 5: adds the duck.
 /// 6: the duck can be anywhere, and turned.
 /// 7: adds status, due dates and links on notes, labels and colours on strings, named
-/// areas and stamps.
-const FORMAT_VERSION: i32 = 7;
+/// areas and stamps. 8: the lamp can be seen from above.
+const FORMAT_VERSION: i32 = 8;
 
 /// White border around a photo, and the strip under it for the caption.
 pub const PHOTO_BORDER: f32 = 8.0;
@@ -398,6 +398,8 @@ pub struct Lamp {
     pub color: Color32,
     /// Length of the shadows it casts; 1 is normal, more is like a lamp held lower.
     pub shadows: f32,
+    /// Looks like a round shade seen from above, and not like a desk lamp.
+    pub above: bool,
 }
 
 impl Default for Board {
@@ -587,7 +589,7 @@ impl Board {
             CREATE TABLE duck (x REAL NOT NULL, y REAL NOT NULL, perched INTEGER NOT NULL,
                 turn REAL NOT NULL, tip REAL NOT NULL);
             CREATE TABLE lamp (x REAL NOT NULL, y REAL NOT NULL, color INTEGER NOT NULL,
-                shadows REAL NOT NULL);
+                shadows REAL NOT NULL, above INTEGER NOT NULL);
             CREATE TABLE attachments (
                 card INTEGER NOT NULL REFERENCES cards(id), position INTEGER NOT NULL,
                 image BLOB NOT NULL, PRIMARY KEY (card, position)
@@ -668,11 +670,12 @@ impl Board {
             pos,
             color,
             shadows,
+            above,
         }) = self.lamp
         {
             tx.execute(
-                "INSERT INTO lamp VALUES (?1, ?2, ?3, ?4)",
-                params![pos.x, pos.y, pack(color), shadows],
+                "INSERT INTO lamp VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![pos.x, pos.y, pack(color), shadows, above],
             )?;
         }
         for l in &self.links {
@@ -825,13 +828,16 @@ impl Board {
             }
         }
         if version >= 4 {
-            let mut query = db.prepare("SELECT x, y, color, shadows FROM lamp")?;
+            let above = if version >= 8 { "above" } else { "0" };
+            let query = format!("SELECT x, y, color, shadows, {above} FROM lamp");
+            let mut query = db.prepare(&query)?;
             let mut rows = query.query([])?;
             if let Some(r) = rows.next()? {
                 board.lamp = Some(Lamp {
                     pos: pos2(r.get(0)?, r.get(1)?),
                     color: unpack(r.get(2)?),
                     shadows: r.get(3)?,
+                    above: r.get(4)?,
                 });
             }
         }
@@ -951,6 +957,7 @@ mod tests {
             pos: pos2(12.0, -34.5),
             color: Color32::from_rgb(9, 80, 255),
             shadows: 1.5,
+            above: true,
         });
         b.cards[1].attachments = vec![Arc::new(vec![9]), Arc::new(vec![8, 7])];
         b.cards[2].content = Content::Text {
@@ -976,9 +983,18 @@ mod tests {
     fn opens_older_files() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("old.board");
-        let b = board(&[(1, 2)]);
+        let mut b = board(&[(1, 2)]);
+        b.lamp = Some(Lamp {
+            pos: pos2(5.0, 6.0),
+            color: Color32::WHITE,
+            shadows: 1.0,
+            above: false,
+        });
         b.save(&path).unwrap();
         let db = Connection::open(&path).unwrap();
+        db.execute_batch("ALTER TABLE lamp DROP COLUMN above; PRAGMA user_version = 7;")
+            .unwrap();
+        assert_eq!(Board::load(&path).unwrap(), b);
         db.execute_batch(
             "DROP TABLE targets;
              ALTER TABLE cards DROP COLUMN status; ALTER TABLE cards DROP COLUMN due;
@@ -1000,6 +1016,7 @@ mod tests {
         assert_eq!(Board::load(&path).unwrap().duck, None);
         db.execute_batch("DROP TABLE lamp; UPDATE cards SET color = 2; PRAGMA user_version = 3;")
             .unwrap();
+        b.lamp = None;
         assert_eq!(Board::load(&path).unwrap(), b);
         db.execute_batch("DROP TABLE attachments; PRAGMA user_version = 2;")
             .unwrap();

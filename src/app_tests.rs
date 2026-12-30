@@ -341,6 +341,24 @@ fn restarting_for_an_update_asks_about_unsaved_work() {
 }
 
 #[test]
+fn either_lamp_can_be_grabbed_by_its_head() {
+    let mut h = Harness::new();
+    for above in [true, false] {
+        h.app.board.lamp = Some(Lamp {
+            pos: h.app.view.to_world(pos2(600.0, 400.0)),
+            color: Color32::WHITE,
+            shadows: 1.0,
+            above,
+        });
+        let before = h.app.board.lamp.unwrap().pos;
+        h.drag(pos2(605.0, 402.0), pos2(705.0, 452.0));
+        let moved = h.app.board.lamp.unwrap().pos - before;
+        assert!((moved - vec2(100.0, 50.0)).length() < 1.0, "{moved:?}");
+        assert!(h.app.lamp_at(pos2(300.0, 200.0)).is_none());
+    }
+}
+
+#[test]
 fn strings_connect_and_can_be_deleted() {
     let mut h = Harness::new();
     let a = h.note(pos2(300.0, 200.0), "A");
@@ -1268,6 +1286,18 @@ fn draw_menus() {
     h.frame(vec![]);
     press(&mut h, "Update to 99.0.0");
     h.shoot(&Path::new(&dir).join("Update.png"));
+    for above in [true, false] {
+        let (mut h, _) = fresh();
+        h.app.lamp_above = above;
+        h.key(Key::L, Modifiers::NONE);
+        assert_eq!(h.app.board.lamp.map(|l| l.above), Some(above));
+        if above {
+            h.frame(vec![]);
+            h.frame(vec![]);
+            press(&mut h, "Light");
+        }
+        h.shoot(&Path::new(&dir).join(format!("Lamp {above}.png")));
+    }
     let (mut h, id) = fresh();
     h.app.board.card_mut(id).unwrap().status = Some(planning::Status::Doing);
     h.single_click(pos2(900.0, 560.0));

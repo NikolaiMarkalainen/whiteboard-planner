@@ -266,6 +266,8 @@ pub struct App {
     squeaked: Option<f64>,
     /// Colour the lamp gets when it is switched on.
     lamp_color: Color32,
+    /// And whether it is seen from above then.
+    lamp_above: bool,
     /// The image opened large: its card, and which attachment (`None` is the photo itself).
     viewer: Option<(CardId, Option<usize>)>,
 
@@ -343,6 +345,7 @@ impl Default for App {
             duck_touched: None,
             sleep: 0.0,
             lamp_color: LIGHT_COLORS[0],
+            lamp_above: false,
             viewer: None,
             textures: Textures::default(),
             sounds: Sounds::default(),
@@ -424,6 +427,7 @@ impl App {
             text_size: self.text_size,
             note_color: self.note_color,
             lamp_color: self.lamp_color,
+            lamp_above: self.lamp_above,
             clip: std::mem::take(&mut self.clip),
             updates: std::mem::take(&mut self.updates),
             loaded: std::mem::take(&mut self.loaded),
@@ -902,8 +906,8 @@ impl App {
             bounds.max.y += surface::TRAY;
         }
         if let Some(lamp) = self.board.lamp {
-            let back = surface::lamp_back(self.board.area, lamp.pos, 1.0);
-            let head = Rect::from_two_pos(lamp.pos, back).expand(surface::LAMP);
+            let (back, reach) = self.lamp_head(lamp);
+            let head = Rect::from_two_pos(lamp.pos, back).expand(reach);
             bounds = bounds.union(head);
         }
         if let Some(duck) = self.duck() {
@@ -1378,6 +1382,13 @@ impl App {
                 self.lamp_color = lamp.color;
             }
             ui.separator();
+            ui.horizontal(|ui| {
+                for (above, name) in [(false, "Desk lamp"), (true, "Seen from above")] {
+                    if ui.selectable_value(&mut lamp.above, above, name).clicked() {
+                        self.lamp_above = above;
+                    }
+                }
+            });
             ui.label("Shine from");
             let rows = [
                 ["Top left", "Top", "Top right"],
@@ -1767,11 +1778,23 @@ impl App {
         ))
     }
 
+    /// The back end of the lamp's head, and how far it reaches around the line from
+    /// there to the bulb.
+    fn lamp_head(&self, lamp: Lamp) -> (Pos2, f32) {
+        match lamp.above {
+            true => (lamp.pos, surface::LAMP_ABOVE),
+            false => {
+                let back = surface::lamp_back(self.board.area, lamp.pos, 1.0);
+                (back, surface::LAMP)
+            }
+        }
+    }
+
     /// The middle of the lamp, if the pointer is on its head.
     fn lamp_at(&self, p: Pos2) -> Option<Pos2> {
-        let reach = (surface::LAMP * self.view.zoom).max(12.0);
+        let (back, reach) = self.lamp_head(self.board.lamp?);
+        let reach = (reach * self.view.zoom).max(12.0);
         let lamp = self.board.lamp?.pos;
-        let back = surface::lamp_back(self.board.area, lamp, 1.0);
         let (from, to) = (self.view.to_screen(lamp), self.view.to_screen(back));
         (distance_to_segment(p, from, to) <= reach).then_some(lamp)
     }
@@ -1980,6 +2003,7 @@ impl App {
                 pos: pos2(area.min.x + area.width() * 0.42, area.min.y + 110.0),
                 color: self.lamp_color,
                 shadows: 1.0,
+                above: self.lamp_above,
             }),
         };
     }
@@ -2715,13 +2739,17 @@ impl App {
         let lamp = self
             .board
             .lamp
-            .map(|l| (self.view.to_screen(l.pos), l.color));
-        if let Some((pos, color)) = lamp {
+            .map(|l| (self.view.to_screen(l.pos), l.color, l.above));
+        if let Some((pos, color, _)) = lamp {
             surface::paint_lamplight(painter, self.canvas, pos, zoom, color, area);
         }
         self.paint_duck(painter, false);
-        if let Some((pos, color)) = lamp {
-            surface::paint_lamp(painter, pos, area, zoom, color);
+        match lamp {
+            Some((pos, color, true)) => {
+                surface::paint_lamp_above(painter, pos, area, zoom, color);
+            }
+            Some((pos, color, false)) => surface::paint_lamp(painter, pos, area, zoom, color),
+            None => {}
         }
         self.paint_found(painter, hidden);
         self.paint_squeak(painter);
