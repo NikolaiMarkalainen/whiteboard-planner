@@ -24,6 +24,7 @@ use eframe::egui::{
     ViewportCommand, pos2, vec2,
 };
 
+use self::keys::Action;
 use crate::board::{
     Board, CORK, Card, CardId, Content, Duck, Error, Ink, Lamp, Link, Material, NOTE_COLORS,
     PHOTO_BORDER, PHOTO_CAPTION, SLATE, Symbol, distance_to_segment,
@@ -271,7 +272,8 @@ pub struct App {
     /// And whether it is seen from above then.
     lamp_above: bool,
     /// Whether the list of keys is open.
-    show_keys: bool,
+    show_keys: Option<keys::Window>,
+    keys: keys::Keys,
     /// Or not seen at all, only its light.
     lamp_hidden: bool,
     /// The image opened large: its card, and which attachment (`None` is the photo itself).
@@ -354,7 +356,8 @@ impl Default for App {
             lamp_color: LIGHT_COLORS[0],
             lamp_above: false,
             lamp_hidden: false,
-            show_keys: false,
+            show_keys: None,
+            keys: Default::default(),
             viewer: None,
             textures: Textures::default(),
             sounds: Sounds::default(),
@@ -386,6 +389,8 @@ impl Default for App {
 const MUTED: &str = "muted";
 /// And whether to look for updates at the start.
 const UPDATES: &str = "updates";
+/// And the keys that were changed.
+const KEYS: &str = "keys";
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -395,6 +400,7 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(MUTED, self.sounds.muted.to_string());
         storage.set_string(UPDATES, self.updates.at_start.to_string());
+        storage.set_string(KEYS, self.keys.to_text());
     }
 
     fn on_exit(&mut self) {
@@ -415,6 +421,8 @@ impl App {
         self.sounds.muted = muted.is_some_and(|m| m == "true");
         let updates = storage.and_then(|s| s.get_string(UPDATES));
         self.updates.at_start = updates.is_none_or(|u| u != "false");
+        let keys = storage.and_then(|s| s.get_string(KEYS));
+        self.keys = keys::Keys::from_text(&keys.unwrap_or_default());
     }
 
     fn dirty(&self) -> bool {
@@ -439,6 +447,7 @@ impl App {
             lamp_color: self.lamp_color,
             lamp_above: self.lamp_above,
             lamp_hidden: self.lamp_hidden,
+            keys: self.keys.clone(),
             clip: std::mem::take(&mut self.clip),
             updates: std::mem::take(&mut self.updates),
             loaded: std::mem::take(&mut self.loaded),
@@ -949,7 +958,7 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.confirm = Some(Leave::Quit);
         }
-        if self.confirm.is_none() && self.viewer.is_none() && !self.show_keys {
+        if self.confirm.is_none() && self.viewer.is_none() && self.show_keys.is_none() {
             self.shortcuts(&ctx);
         }
 
@@ -970,7 +979,7 @@ impl App {
                 if ui.button(icons::label(ui, icons::MAGNIFYING_GLASS, "Find")).on_hover_text(hint).clicked() {
                     self.open_search();
                 }
-                let hint = "Show the whole board (F)";
+                let hint = self.hint("Show the whole board", Action::Fit);
                 if ui.button(icons::label(ui, icons::CORNERS_OUT, "Fit")).on_hover_text(hint).clicked() {
                     self.fit_requested = true;
                 }
@@ -1055,7 +1064,7 @@ impl App {
             self.open_search();
         }
         if pressed(Modifiers::NONE, Key::F1) {
-            self.show_keys = true;
+            self.show_keys = Some(keys::Window::default());
         }
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         let dropped: Vec<PathBuf> = dropped.iter().map(|f| f.path().to_owned()).collect();
@@ -1088,46 +1097,8 @@ impl App {
             self.asking = false;
             self.drag = Drag::None;
             self.tool = Tool::Select;
-        } else if pressed(Modifiers::NONE, Key::V) {
-            self.tool = Tool::Select;
-        } else if pressed(Modifiers::NONE, Key::W) {
-            self.toggle_write();
-        } else if pressed(Modifiers::NONE, Key::Q) {
-            self.toggle_duck();
-        } else if pressed(Modifiers::NONE, Key::M) {
-            self.tool = Tool::Area;
-        } else if pressed(Modifiers::NONE, Key::B) {
-            self.tool = Tool::Pen;
-        } else if pressed(Modifiers::NONE, Key::T) {
-            self.tool = Tool::Text;
-        } else if pressed(Modifiers::NONE, Key::E) {
-            self.tool = Tool::Eraser;
-        } else if pressed(Modifiers::NONE, Key::K) {
-            self.tool = Tool::Stamp;
-        } else if pressed(Modifiers::NONE, Key::I) {
-            self.take_dropper();
-        } else if pressed(Modifiers::NONE, Key::L) {
-            self.toggle_lamp();
-        } else if pressed(Modifiers::NONE, Key::F) {
-            self.fit_requested = true;
-        } else if pressed(Modifiers::NONE, Key::N) {
-            self.add_note(self.center());
-            self.swallow_typing(ctx);
-        } else if pressed(Modifiers::NONE, Key::A) {
-            self.add_area();
-            self.swallow_typing(ctx);
-        } else if pressed(Modifiers::NONE, Key::S) {
-            self.cycle_status();
-        } else if pressed(Modifiers::NONE, Key::C)
-            && let Some(id) = self.attach_target()
-        {
-            self.make_checklist(ctx, id);
-            self.swallow_typing(ctx);
-        } else if pressed(Modifiers::NONE, Key::G)
-            && let Some(id) = self.single_selection()
-        {
-            self.add_branch(id);
-            self.swallow_typing(ctx);
+        } else if let Some(action) = self.keys.pressed(ctx) {
+            self.act(ctx, action);
         }
 
         for event in ctx.input(|i| i.events.clone()) {
@@ -1151,6 +1122,38 @@ impl App {
                 }
             }
         }
+    }
+
+    fn act(&mut self, ctx: &egui::Context, action: Action) {
+        match action {
+            Action::Select => self.tool = Tool::Select,
+            Action::SelectArea => self.tool = Tool::Area,
+            Action::Pen => self.tool = Tool::Pen,
+            Action::Text => self.tool = Tool::Text,
+            Action::Eraser => self.tool = Tool::Eraser,
+            Action::Stamp => self.tool = Tool::Stamp,
+            Action::Dropper => self.take_dropper(),
+            Action::Lamp => self.toggle_lamp(),
+            Action::Duck => self.toggle_duck(),
+            Action::Write => self.toggle_write(),
+            Action::Fit => self.fit_requested = true,
+            Action::Status => self.cycle_status(),
+            Action::Note => {
+                self.add_note(self.center());
+            }
+            Action::Area => self.add_area(),
+            Action::Checklist => {
+                if let Some(id) = self.attach_target() {
+                    self.make_checklist(ctx, id);
+                }
+            }
+            Action::Branch => {
+                if let Some(id) = self.single_selection() {
+                    self.add_branch(id);
+                }
+            }
+        }
+        self.swallow_typing(ctx);
     }
 
     /// Stops the "n" of the N shortcut from ending up in the new note.
@@ -1230,11 +1233,16 @@ impl App {
         });
         icons::named(export, "Export as a picture, PDF or text");
         let mut open = self.write.is_some();
-        let hint = "Make a status report, a document or a question for an AI from the board, or from what is selected (W)";
+        let hint = self.hint("Make a status report, a document or a question for an AI from the board, or from what is selected", Action::Write);
         let button = ui
             .toggle_value(
                 &mut open,
-                icons::keyed(ui, icons::NOTE_PENCIL, "Write", "W"),
+                icons::keyed(
+                    ui,
+                    icons::NOTE_PENCIL,
+                    "Write",
+                    &self.keys.name(Action::Write),
+                ),
             )
             .on_hover_text(hint);
         if button.clicked() {
@@ -1242,8 +1250,13 @@ impl App {
         }
         ui.separator();
         let button = ui
-            .button(icons::keyed(ui, icons::PLUS, "Add note", "N"))
-            .on_hover_text("N, or double-click the board");
+            .button(icons::keyed(
+                ui,
+                icons::PLUS,
+                "Add note",
+                &self.keys.name(Action::Note),
+            ))
+            .on_hover_text(self.hint("Or double-click the board", Action::Note));
         if button.clicked() {
             self.add_note(self.center());
         }
@@ -1253,9 +1266,14 @@ impl App {
         if icons::button(ui, true, icons::IMAGE, hint).clicked() {
             self.pick_images(&ctx);
         }
-        let hint = "Add a named part of the board that carries what is on it. Goes around the selection, if there is one (A)";
+        let hint = self.hint("Add a named part of the board that carries what is on it. Goes around the selection, if there is one", Action::Area);
         let button = ui
-            .button(icons::keyed(ui, icons::BOUNDING_BOX, "Area", "A"))
+            .button(icons::keyed(
+                ui,
+                icons::BOUNDING_BOX,
+                "Area",
+                &self.keys.name(Action::Area),
+            ))
             .on_hover_text(hint);
         if button.clicked() {
             self.add_area();
@@ -1268,16 +1286,25 @@ impl App {
             self.fit_requested = true;
         }
         let mut lit = self.board.lamp.is_some();
-        let hint = "Lamp: light the board with a lamp you can drag around (L)";
-        let button = ui.toggle_value(&mut lit, icons::keyed(ui, icons::LAMP, "", "L"));
-        if icons::named(button, hint).clicked() {
+        let hint = self.hint(
+            "Lamp: light the board with a lamp you can drag around",
+            Action::Lamp,
+        );
+        let button = ui.toggle_value(
+            &mut lit,
+            icons::keyed(ui, icons::LAMP, "", &self.keys.name(Action::Lamp)),
+        );
+        if icons::named(button, &hint).clicked() {
             self.toggle_lamp();
         }
         self.lamp_menu(ui);
         let mut out = self.board.duck.is_some();
-        let hint = "Duck: a rubber duck to talk your problems through with. Click it for a question, hold to squeeze it, drag to move it, right-drag to turn it (Q)";
-        let button = ui.toggle_value(&mut out, icons::keyed(ui, icons::BIRD, "", "Q"));
-        if icons::named(button, hint).clicked() {
+        let hint = self.hint("Duck: a rubber duck to talk your problems through with. Click it for a question, hold to squeeze it, drag to move it, right-drag to turn it", Action::Duck);
+        let button = ui.toggle_value(
+            &mut out,
+            icons::keyed(ui, icons::BIRD, "", &self.keys.name(Action::Duck)),
+        );
+        if icons::named(button, &hint).clicked() {
             self.toggle_duck();
         }
         let mut sound = !self.sounds.muted;
@@ -1307,46 +1334,51 @@ impl App {
         for (tool, key, icon, name, hint) in [
             (
                 Tool::Select,
-                "V",
+                Action::Select,
                 icons::CURSOR,
                 "Select",
-                "Move and connect things (V)",
+                "Move and connect things",
             ),
             (
                 Tool::Area,
-                "M",
+                Action::SelectArea,
                 icons::SELECTION,
                 "Select area",
-                "Drag a box around notes and drawings, then move them together (M)",
+                "Drag a box around notes and drawings, then move them together",
             ),
             (
                 Tool::Pen,
-                "B",
+                Action::Pen,
                 icons::PENCIL_SIMPLE,
                 "Pen",
-                "Draw on the board (B)",
+                "Draw on the board",
             ),
             (
                 Tool::Text,
-                "T",
+                Action::Text,
                 icons::TEXT_T,
                 "Text",
-                "Write straight on the board (T)",
+                "Write straight on the board",
             ),
             (
                 Tool::Eraser,
-                "E",
+                Action::Eraser,
                 icons::ERASER,
                 "Eraser",
-                "Rub out drawings (E)",
+                "Rub out drawings",
             ),
         ] {
-            let label = icons::keyed(ui, icon, name, key);
+            let label = icons::keyed(ui, icon, name, &self.keys.name(key));
             let button = ui.selectable_value(&mut self.tool, tool, label);
-            button.on_hover_text(hint);
+            button.on_hover_text(self.hint(hint, key));
         }
-        let hint = "Pick up a colour from anything on the board, even a photo. It goes to what is selected, or else to the pen (I)";
-        let label = icons::keyed(ui, icons::EYEDROPPER, "Pick colour", "I");
+        let hint = self.hint("Pick up a colour from anything on the board, even a photo. It goes to what is selected, or else to the pen", Action::Dropper);
+        let label = icons::keyed(
+            ui,
+            icons::EYEDROPPER,
+            "Pick colour",
+            &self.keys.name(Action::Dropper),
+        );
         let picking = self.tool == Tool::Dropper;
         let button = ui.selectable_label(picking, label).on_hover_text(hint);
         if button.clicked() {
@@ -1365,8 +1397,13 @@ impl App {
         self.area_tools(ui);
         if let Some(id) = self.single_selection() {
             let button = ui
-                .button(icons::keyed(ui, icons::TREE_STRUCTURE, "Branch", "G"))
-                .on_hover_text("Add a note tied to this one (G)");
+                .button(icons::keyed(
+                    ui,
+                    icons::TREE_STRUCTURE,
+                    "Branch",
+                    &self.keys.name(Action::Branch),
+                ))
+                .on_hover_text(self.hint("Add a note tied to this one", Action::Branch));
             if button.clicked() {
                 self.add_branch(id);
             }

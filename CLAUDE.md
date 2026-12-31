@@ -24,8 +24,8 @@ To see what the board looks like, export it to a `.png` instead. The same comman
   (tick boxes, status, due date, links), `clipboard.rs` copies groups, `search.rs` finds
   cards and flies to them, `strings.rs` paints and labels strings, `areas.rs` and
   `stamps.rs` are named areas and stamps (both are kinds of card), `advice.rs` is what the duck
-  asks, `dropper.rs` is the eyedropper, `keys.rs` is
-  the list of keys (update it with every new key).
+  asks, `dropper.rs` is the eyedropper, `keys.rs` is the keys
+  and the window to change them (add every new key there).
 - `src/planning.rs`: checklist text, statuses and dates. `src/links.rs`: opening links
   safely; boards can come from strangers.
 - `src/color_wheel.rs`: the one colour picker. Use it for anything with a colour.

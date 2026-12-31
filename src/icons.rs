@@ -53,9 +53,13 @@ pub fn button(ui: &mut Ui, enabled: bool, icon: &str, name: &str) -> egui::Respo
     named(response, name)
 }
 
-/// A label with the key that does the same, faint after it.
+/// A label with the key that does the same, faint after it. Long ones are left to the
+/// hint, because the toolbar has no room for them.
 pub fn keyed(ui: &Ui, icon: &str, words: &str, key: &str) -> LayoutJob {
     let mut job = label(ui, icon, words);
+    if key.chars().count() > 3 {
+        return job;
+    }
     let format = TextFormat {
         font_id: FontId::monospace(10.5),
         color: ui.visuals().text_color().gamma_multiply(0.7),

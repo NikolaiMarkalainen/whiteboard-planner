@@ -397,9 +397,10 @@ impl App {
 
     pub(super) fn stamp_menu(&mut self, ui: &mut Ui) {
         let mut picked = None;
+        let key = self.keys.name(Action::Stamp);
         menu(
             ui,
-            Button::new(icons::keyed(ui, icons::STAMP, "Stamps", "K"))
+            Button::new(icons::keyed(ui, icons::STAMP, "Stamps", &key))
                 .selected(self.tool == Tool::Stamp),
             |ui| {
                 ui.set_width(330.0);
@@ -431,7 +432,7 @@ impl App {
                         }
                     }
                 });
-                ui.weak("K takes the last stamp again. Double-click one on the board to change its words.");
+                ui.weak(format!("{key} takes the last stamp again. Double-click one on the board to change its words."));
                 if picked.is_some() {
                     ui.close();
                 }

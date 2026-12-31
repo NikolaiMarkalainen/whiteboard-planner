@@ -560,7 +560,10 @@ impl App {
         let Some(id) = self.single_selection() else {
             return;
         };
-        let hint = "Add tick boxes to the note. Enter adds the next one (C)";
+        let hint = self.hint(
+            "Add tick boxes to the note. Enter adds the next one",
+            Action::Checklist,
+        );
         if ui
             .button(icons::label(ui, icons::LIST_CHECKS, "Checklist"))
             .on_hover_text(hint)

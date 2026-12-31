@@ -382,15 +382,15 @@ fn every_tool_has_a_key() {
         assert!(h.app.tool == tool, "{key:?}");
     }
     h.key(Key::F1, Modifiers::NONE);
-    assert!(h.app.show_keys);
+    assert!(h.app.show_keys.is_some());
     // Keys do nothing to the board behind the list.
     h.key(Key::B, Modifiers::NONE);
     assert!(h.app.tool == Tool::Select);
     h.key(Key::F1, Modifiers::NONE);
-    assert!(!h.app.show_keys);
+    assert!(h.app.show_keys.is_none());
     h.key(Key::F1, Modifiers::NONE);
     h.key(Key::Escape, Modifiers::NONE);
-    assert!(!h.app.show_keys);
+    assert!(h.app.show_keys.is_none());
 }
 
 #[test]
@@ -430,6 +430,54 @@ fn press(h: &mut Harness, name: &str) {
         }
     }
     h.single_click(found.unwrap_or_else(|| panic!("no {name}")));
+}
+
+#[test]
+fn keys_can_be_changed() {
+    let mut h = Harness::new();
+    let open = |h: &mut Harness| {
+        h.key(Key::F1, Modifiers::NONE);
+        h.frame(vec![]);
+    };
+    open(&mut h);
+    press_exactly(&mut h, "B");
+    // Keys that are always the same are refused, and Esc only stops the waiting.
+    h.key(Key::S, Modifiers::COMMAND);
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(h.app.show_keys.is_some());
+    assert_eq!(h.app.keys.name(Action::Pen), "B");
+    // The eraser had this one, so they swap.
+    press_exactly(&mut h, "B");
+    h.key(Key::E, Modifiers::NONE);
+    h.key(Key::Escape, Modifiers::NONE);
+    assert!(h.app.show_keys.is_none());
+    h.key(Key::E, Modifiers::NONE);
+    assert!(h.app.tool == Tool::Pen);
+    h.key(Key::B, Modifiers::NONE);
+    assert!(h.app.tool == Tool::Eraser);
+    // They stay for the next board, and with other keys held down.
+    h.app.replace_board(Board::default(), None);
+    open(&mut h);
+    press_exactly(&mut h, "E");
+    h.key(Key::P, Modifiers::ALT);
+    h.key(Key::Escape, Modifiers::NONE);
+    h.key(Key::P, Modifiers::NONE);
+    assert!(h.app.tool == Tool::Select);
+    h.key(Key::P, Modifiers::ALT);
+    assert!(h.app.tool == Tool::Pen);
+    open(&mut h);
+    press(&mut h, "Use the usual keys");
+    assert_eq!(h.app.keys.name(Action::Pen), "B");
+}
+
+/// Clicks the last thing drawn with only this on it.
+fn press_exactly(h: &mut Harness, name: &str) {
+    let texts = h.shapes.iter().filter_map(|s| match &s.shape {
+        Shape::Text(text) if text.galley.text() == name => Some(text),
+        _ => None,
+    });
+    let at = texts.last().map(|t| t.visual_bounding_rect().center());
+    h.single_click(at.unwrap_or_else(|| panic!("no {name}")));
 }
 
 #[test]
@@ -1376,7 +1424,14 @@ fn draw_menus() {
     let (mut h, _) = fresh();
     h.key(Key::F1, Modifiers::NONE);
     h.frame(vec![]);
+    h.frame(vec![]);
+    press_exactly(&mut h, "Q");
+    h.key(Key::D, Modifiers::COMMAND.plus(Modifiers::SHIFT));
+    press_exactly(&mut h, "B");
+    h.key(Key::E, Modifiers::NONE);
     h.shoot(&Path::new(&dir).join("Keys.png"));
+    press_exactly(&mut h, "K");
+    h.shoot(&Path::new(&dir).join("Keys waiting.png"));
     let (mut h, id) = fresh();
     let today = h.app.today;
     let text = "Plan the heist\n[x] Find a van\n[ ] Draw the map\nSee https://example.com";

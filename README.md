@@ -15,7 +15,7 @@ cargo run --release
 
 | Action | How |
 |---|---|
-| See all keys | `F1`, or "Keys" at the bottom. The toolbar buttons show theirs too |
+| See and change the keys | `F1`, or "Keys" at the bottom; click a key there and press the new one. The toolbar buttons show theirs too. This table has the usual ones |
 | Move around | Scroll, or drag empty board |
 | Zoom | Ctrl+scroll or pinch; `F` fits the whole board |
 | New note | Double-click empty board, or `N` |
